@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 (beta)
+
+- Platform client (all four clients): the operation catalog is synced with the API and now lists 164 operations. 17 are new:
+  - fixes Bench prepares after a check: `get_run_fixes`, `replan_run_fixes`, `open_run_fix_pr`, `open_fix_pr` (one pull request for a whole fix bundle), `list_system_fixes`, `get_automation_level`, `set_automation_level`. Fix results include the security test results of the check.
+  - inbox: `get_inbox`, `dismiss_inbox_item`.
+  - notifications by email, Slack or signed webhook: `get_notification_settings`, `set_notification_settings`, `test_notifications`.
+  - production trends and alerts: `get_production_trends`, `list_production_alerts`, `acknowledge_production_alert`; `get_production_health` now reports unacknowledged alerts.
+  - `get_system_memory` (what Bench has learned about a system across runs) and `preview_baseline`.
+- Updated request schemas: `start_evaluation` accepts `baseline_model`, `list_evaluations` accepts `include_recommendation`, `put_context_source` accepts the `dossier-system` source id, and `register_calls` describes a call's `dossier`, `output_format`, `tool_step_message`, history slot `format`/`handoff`/`summary`, `text_tools` and captured request `samples`.
+- Go: `bench.Version` reports the module version.
+- Releases: merging to `main` now publishes every package whose version is not on its registry yet and creates its release tag (see PUBLISHING.md). No runtime change for tracing or local evaluation.
+
 ## 0.2.4 (beta)
 
 - Skill: a registered tool may carry an optional `output_schema` (JSON Schema for what it returns, converted from the code's types, never invented). The guidance covers the top level (text, list or enum tools too), the supported keywords, the limits, and the per-call warning Bench returns for an unusable schema. The catalog copies in all four clients are synced with the API (the `register_calls` `tools` description now names `output_schema`; `set_workspace_billing_holder` was missing from the copies). No runtime code change.
