@@ -61,3 +61,25 @@ test('all independently packaged language clients use the same catalog', async()
  const {readFile}=await import('node:fs/promises');
  for(const path of ['python/src/bench_sdk/operations.json','go/operations.json','rust/src/operations.json'])assert.deepEqual(JSON.parse(await readFile(path,'utf8')),operationCatalog);
 });
+
+test('platform routes the fix, inbox, notification, memory and production alert operations', async()=>{
+ const added=['preview_baseline','get_run_fixes','replan_run_fixes','open_run_fix_pr','get_inbox','dismiss_inbox_item','get_notification_settings','set_notification_settings','test_notifications','get_system_memory','open_fix_pr','list_system_fixes','get_automation_level','set_automation_level','get_production_trends','list_production_alerts','acknowledge_production_alert'];
+ const ids=new Set(operationCatalog.operations.map(op=>op.id));
+ assert.deepEqual(added.filter(id=>!ids.has(id)),[]);
+ const seen=[];
+ const platform=new BenchPlatform({credential:'fixture',fetch:async(url,init)=>{const u=new URL(url);seen.push([init.method,u.pathname+u.search,init.body]);return new Response('{"ok":true}',{headers:{'Content-Type':'application/json'}});}});
+ await platform.call('acknowledge_production_alert',{path:{id:7,alertID:'alert-3'}});
+ await platform.call('get_production_trends',{path:{id:7},query:{window:30,previous_window:60}});
+ await platform.call('set_automation_level',{path:{id:7},body:{level:'report'}});
+ await platform.call('dismiss_inbox_item',{body:{key:'fixes:123'}});
+ await platform.call('open_run_fix_pr',{path:{id:'run-1'}});
+ assert.deepEqual(seen,[
+  ['POST','/api/ai-systems/7/production-alerts/alert-3/acknowledge',undefined],
+  ['GET','/api/ai-systems/7/production-trends?window=30&previous_window=60',undefined],
+  ['PUT','/api/ai-systems/7/automation','{"level":"report"}'],
+  ['POST','/api/inbox/dismiss','{"key":"fixes:123"}'],
+  ['POST','/api/evaluation-runs/run-1/fixes/pr',undefined],
+ ]);
+ await assert.rejects(platform.call('acknowledge_production_alert',{path:{id:7}}),/alertID/);
+ assert.equal(seen.length,5);
+});

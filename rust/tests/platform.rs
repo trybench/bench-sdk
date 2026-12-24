@@ -123,6 +123,122 @@ async fn complete_catalog_routes_and_scopes_credentials() {
     }
 }
 #[tokio::test]
+async fn routes_fix_inbox_notification_and_alert_operations() {
+    let server = Server::new();
+    let platform = BenchPlatform::new("fixture", &server.url).unwrap();
+    let catalog = platform.operations();
+    let ids: Vec<&str> = catalog["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op["id"].as_str().unwrap())
+        .collect();
+    for id in [
+        "preview_baseline",
+        "get_run_fixes",
+        "replan_run_fixes",
+        "open_run_fix_pr",
+        "get_inbox",
+        "dismiss_inbox_item",
+        "get_notification_settings",
+        "set_notification_settings",
+        "test_notifications",
+        "get_system_memory",
+        "open_fix_pr",
+        "list_system_fixes",
+        "get_automation_level",
+        "set_automation_level",
+        "get_production_trends",
+        "list_production_alerts",
+        "acknowledge_production_alert",
+    ] {
+        assert!(ids.contains(&id), "missing operation {id}");
+    }
+    let path = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    let calls = [
+        (
+            "acknowledge_production_alert",
+            PlatformRequest {
+                path: path(&[("id", "7"), ("alertID", "alert-3")]),
+                ..Default::default()
+            },
+        ),
+        (
+            "get_production_trends",
+            PlatformRequest {
+                path: path(&[("id", "7")]),
+                query: path(&[("window", "30")]),
+                ..Default::default()
+            },
+        ),
+        (
+            "set_automation_level",
+            PlatformRequest {
+                path: path(&[("id", "7")]),
+                body: Some(json!({"level": "report"})),
+                ..Default::default()
+            },
+        ),
+        (
+            "dismiss_inbox_item",
+            PlatformRequest {
+                body: Some(json!({"key": "fixes:123"})),
+                ..Default::default()
+            },
+        ),
+    ];
+    for (id, input) in calls {
+        assert_eq!(platform.call(id, input).await.unwrap(), json!({"ok":true}));
+    }
+    let seen: Vec<(String, String)> = server
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(headers, body)| {
+            (
+                headers.lines().next().unwrap_or_default().to_string(),
+                String::from_utf8_lossy(body).into_owned(),
+            )
+        })
+        .collect();
+    let expected = [
+        (
+            "POST /api/ai-systems/7/production-alerts/alert-3/acknowledge HTTP/1.1",
+            "",
+        ),
+        ("GET /api/ai-systems/7/production-trends?window=30 HTTP/1.1", ""),
+        (
+            "PUT /api/ai-systems/7/automation HTTP/1.1",
+            "{\"level\":\"report\"}",
+        ),
+        ("POST /api/inbox/dismiss HTTP/1.1", "{\"key\":\"fixes:123\"}"),
+    ];
+    assert_eq!(
+        seen,
+        expected
+            .iter()
+            .map(|(line, body)| (line.to_string(), body.to_string()))
+            .collect::<Vec<_>>()
+    );
+    assert!(platform
+        .call(
+            "acknowledge_production_alert",
+            PlatformRequest {
+                path: path(&[("id", "7")]),
+                ..Default::default()
+            }
+        )
+        .await
+        .is_err());
+    assert_eq!(server.requests.lock().unwrap().len(), expected.len());
+}
+#[tokio::test]
 async fn multipart_preserves_binary_and_server_errors() {
     let server = Server::new();
     let platform = BenchPlatform::new("fixture", &server.url).unwrap();
