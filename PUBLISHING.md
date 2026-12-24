@@ -6,12 +6,16 @@ manual acceptance is complete.
 
 ## Package ownership and versions
 
-| Package | Manifest | Release tag |
+| Package | Version source | Release tag |
 | --- | --- | --- |
-| npm `@benchai/sdk` | `package.json` | `js/v0.1.0` |
+| npm `@benchai/sdk` | `package.json` (and `package-lock.json`) | `js/v0.1.0` |
 | PyPI `trybench-sdk` | `python/pyproject.toml` | `python/v0.1.0` |
-| Go `github.com/trybench/bench-sdk/go` | `go/go.mod` | **`go/v0.1.0`** |
-| crates.io `trybench-sdk` | `rust/Cargo.toml` | `rust/v0.1.0` |
+| Go `github.com/trybench/bench-sdk/go` | `go/version.go` (`const Version`) | **`go/v0.1.0`** |
+| crates.io `trybench-sdk` | `rust/Cargo.toml` (and `rust/Cargo.lock`) | `rust/v0.1.0` |
+
+A release commit bumps every version source above, the version line of the four
+READMEs (and the Go README's `go get ...@vX.Y.Z`, which a Go test checks against
+`go/version.go`) and moves the CHANGELOG entries under the new version.
 
 Confirm control of the npm organization and registry names before the first
 release. A missing package search result does not reserve its name. Each language
@@ -20,10 +24,30 @@ changelog aligned. Once published, release a new version for corrections.
 
 ## Automated publishing (preferred)
 
-`.github/workflows/publish.yml` publishes on release tags through registry
-trusted publishing, with no stored tokens: `js/vX.Y.Z` to npm, `python/vX.Y.Z`
-to PyPI, `rust/vX.Y.Z` to crates.io. `go/vX.Y.Z` needs no publish step. Each
-registry must list this repository and workflow as a trusted publisher first:
+`.github/workflows/publish.yml` publishes through registry trusted publishing,
+with no stored tokens. **Merging to `main` is the release:** on every push to
+`main`, its `plan` job (`tools/release-plan.sh`) reads each version source and
+asks the registry whether that version exists (npm, PyPI and crates.io APIs; for
+Go, whether the `go/vX.Y.Z` tag exists). Each package whose version is not
+released yet is tested and published by its own job (`npm`, `pypi`, `crates`;
+`go` only runs the tests, because the tag is the Go release). The `release` job
+then creates the release tag of each package that was published, at the merged
+commit, with its GitHub release, and asks the Go proxy to fetch a new Go
+version. A push to `main` that changes no version publishes nothing, and a
+re-run publishes only what is still missing. A registry that answers anything
+other than "found" or "not found" stops the run instead of guessing.
+
+Pushing a release tag by hand (`js/vX.Y.Z`, `python/vX.Y.Z`, `rust/vX.Y.Z`,
+`go/vX.Y.Z`) still releases that one package if its version is not released
+yet; the tag must match the version source. Push tags one at a time: GitHub
+creates no workflow event for a push containing more than three tags. Tags the
+workflow creates itself use its `GITHUB_TOKEN`, so they start no second run.
+
+To check what a merge would publish, without publishing, run
+`tools/release-plan.sh` locally (it only reads).
+
+Each registry must list this repository and workflow as a trusted publisher
+first:
 
 - npm, package `@benchai/sdk`: GitHub Actions, organization `trybench`,
   repository `bench-sdk`, workflow `publish.yml`, environment `npm` (or leave
@@ -35,9 +59,10 @@ registry must list this repository and workflow as a trusted publisher first:
 
 Create the `npm`, `pypi` and `crates-io` GitHub environments in the repository
 settings (no secrets needed); they make each publish visible under Deployments.
-Push release tags one at a time: GitHub creates no workflow event for a push
-containing more than three tags. The workflow creates the GitHub release for each
-tag and marks it latest. The manual commands below remain the fallback.
+Their deployment branch and tag rules must allow `main` as well as the release
+tags, and no tag ruleset may stop GitHub Actions from creating `js/v*`,
+`python/v*`, `rust/v*` and `go/v*` tags. The manual commands below remain the
+fallback.
 
 ## Before publishing
 
