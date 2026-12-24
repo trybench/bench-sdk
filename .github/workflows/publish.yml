@@ -1,26 +1,64 @@
-# Publishes one SDK package per release tag through registry trusted publishing
-# (OIDC), so no registry token is stored in this repository:
-#   js/vX.Y.Z      -> npm       @benchai/sdk
-#   python/vX.Y.Z  -> PyPI      trybench-sdk
-#   rust/vX.Y.Z    -> crates.io trybench-sdk
-#   go/vX.Y.Z      -> nothing to publish; the Go proxy serves the tag itself.
+# Publishes the SDK packages through registry trusted publishing (OIDC), so no
+# registry token is stored in this repository:
+#   npm       @benchai/sdk                       version from package.json
+#   PyPI      trybench-sdk                       version from python/pyproject.toml
+#   crates.io trybench-sdk                       version from rust/Cargo.toml
+#   Go proxy  github.com/trybench/bench-sdk/go   version from go/version.go; the
+#             go/vX.Y.Z tag is the release, there is no upload.
+#
+# A push to main (merging the release PR) publishes every package whose version
+# is not on its registry yet (tools/release-plan.sh decides), then the release
+# job creates each published package's tag (js/vX.Y.Z, python/vX.Y.Z,
+# rust/vX.Y.Z, go/vX.Y.Z) and GitHub release. A push to main that changes no
+# version publishes nothing.
+#
+# Pushing a release tag by hand still releases that one package. Push tags one
+# at a time: GitHub creates no event for a push that contains more than three.
+#
 # Each registry must have this repository and workflow configured as a trusted
 # publisher for the package before its job can succeed. See PUBLISHING.md.
 name: Publish
 
 on:
   push:
-    # Push release tags one at a time: GitHub creates no event for a push
-    # that contains more than three tags.
+    branches: [main]
     tags: ['js/v*', 'python/v*', 'rust/v*', 'go/v*']
 
 permissions:
   id-token: write # required for OIDC
-  contents: write # creates the GitHub release for the tag
+  contents: write # creates the release tags and GitHub releases
+
+# One publish at a time, so two pushes never race to publish the same version.
+concurrency:
+  group: publish
+  cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      npm: ${{ steps.plan.outputs.npm }}
+      npm_version: ${{ steps.plan.outputs.npm_version }}
+      pypi: ${{ steps.plan.outputs.pypi }}
+      pypi_version: ${{ steps.plan.outputs.pypi_version }}
+      crates: ${{ steps.plan.outputs.crates }}
+      crates_version: ${{ steps.plan.outputs.crates_version }}
+      go: ${{ steps.plan.outputs.go }}
+      go_version: ${{ steps.plan.outputs.go_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the versions that are not released yet
+        id: plan
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tools/release-plan.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            tools/release-plan.sh >> "$GITHUB_OUTPUT"
+          fi
+
   npm:
-    if: startsWith(github.ref_name, 'js/v')
+    needs: plan
+    if: needs.plan.outputs.npm == 'true'
     runs-on: ubuntu-latest
     environment: npm
     steps:
@@ -36,18 +74,11 @@ jobs:
         run: npm install -g npm@^11 && npm --version
       - run: npm ci
       - run: npm test
-      - name: Check the tag matches package.json
-        run: |
-          TAG="${GITHUB_REF_NAME#js/v}"
-          PKG="$(node -p "require('./package.json').version")"
-          if [ "$TAG" != "$PKG" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $PKG"
-            exit 1
-          fi
       - run: npm publish --access public --provenance
 
   pypi:
-    if: startsWith(github.ref_name, 'python/v')
+    needs: plan
+    if: needs.plan.outputs.pypi == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     steps:
@@ -55,14 +86,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check the tag matches pyproject.toml
-        run: |
-          TAG="${GITHUB_REF_NAME#python/v}"
-          PKG="$(python3 -c 'import tomllib;print(tomllib.load(open("python/pyproject.toml","rb"))["project"]["version"])')"
-          if [ "$TAG" != "$PKG" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match pyproject version $PKG"
-            exit 1
-          fi
       - run: python -m pip install build
       - run: python -m unittest discover -s tests
         working-directory: python
@@ -75,20 +98,13 @@ jobs:
           packages-dir: python/dist
 
   crates:
-    if: startsWith(github.ref_name, 'rust/v')
+    needs: plan
+    if: needs.plan.outputs.crates == 'true'
     runs-on: ubuntu-latest
     environment: crates-io
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
-      - name: Check the tag matches Cargo.toml
-        run: |
-          TAG="${GITHUB_REF_NAME#rust/v}"
-          PKG="$(grep -m1 '^version' rust/Cargo.toml | sed 's/.*"\(.*\)"/\1/')"
-          if [ "$TAG" != "$PKG" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $PKG"
-            exit 1
-          fi
       - run: cargo test --locked
         working-directory: rust
       - uses: rust-lang/crates-io-auth-action@v1
@@ -98,19 +114,47 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
-  release:
-    needs: [npm, pypi, crates]
-    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+  go:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Create the GitHub release and mark it latest
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: go test -race ./... && go vet ./...
+        working-directory: go
+
+  release:
+    needs: [plan, npm, pypi, crates, go]
+    # Runs even when another package failed, so every package that did publish
+    # gets its tag and GitHub release. Re-running this job alone never publishes.
+    if: >-
+      always() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.npm == 'true' || needs.plan.outputs.pypi == 'true' ||
+       needs.plan.outputs.crates == 'true' || needs.plan.outputs.go == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag each released package and create its GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NPM_TAG: ${{ needs.npm.result == 'success' && format('js/v{0}', needs.plan.outputs.npm_version) || '' }}
+          PYPI_TAG: ${{ needs.pypi.result == 'success' && format('python/v{0}', needs.plan.outputs.pypi_version) || '' }}
+          CRATES_TAG: ${{ needs.crates.result == 'success' && format('rust/v{0}', needs.plan.outputs.crates_version) || '' }}
+          GO_TAG: ${{ needs.go.result == 'success' && format('go/v{0}', needs.plan.outputs.go_version) || '' }}
+        # npm last, so @benchai/sdk's release ends up marked latest.
         run: |
-          TAG="$GITHUB_REF_NAME"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --latest --draft=false
-          else
-            gh release create "$TAG" --title "$TAG" --generate-notes --latest
-          fi
+          for tag in "$GO_TAG" "$CRATES_TAG" "$PYPI_TAG" "$NPM_TAG"; do
+            if [ -n "$tag" ]; then tools/github-release.sh "$tag"; fi
+          done
+      - name: Ask the Go proxy to fetch the new Go version
+        # The proxy also fetches it on the first `go get`; this only warms it.
+        if: needs.go.result == 'success'
+        continue-on-error: true
+        env:
+          VERSION: v${{ needs.plan.outputs.go_version }}
+        run: curl -sS --fail --retry 5 --retry-delay 10 --retry-all-errors "https://proxy.golang.org/github.com/trybench/bench-sdk/go/@v/$VERSION.info"
