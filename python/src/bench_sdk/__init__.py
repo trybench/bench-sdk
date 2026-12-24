@@ -11,3 +11,5 @@ __all__ += ["EvaluationClient", "EvaluationPolicy", "EvaluationResult"]
 from .runtime_gateway import BenchGateway as RuntimeGateway
 __all__ += ["RuntimeGateway"]
 from .platform import BenchPlatform, PlatformError
+from .guard import Guard, GuardBlocked, GuardFinding, GuardResult
+__all__ += ["Guard", "GuardBlocked", "GuardFinding", "GuardResult"]

@@ -64,7 +64,7 @@ export function inferSpanKind(attributes: Record<string, unknown> | undefined): 
 }
 const spanKinds = new Set(["LLM", "TOOL", "CHAIN", "RETRIEVER", "AGENT", "EMBEDDING"]);
 const sensitiveKey = /authorization|cookie|password|secret|token|api.?key|email|phone|address|user.?id|(?:first|last|full).?name|card.?number/i;
-const allowedMetadata = /^(code\.(filepath|lineno)|gen_ai\.(system|provider\.name|operation\.name|agent\.name|request\.(model|temperature|top_p|top_k|max_tokens)|response\.model|tool\.(name|type|call\.id)|usage\.(input_tokens|output_tokens))|bench\.(component_id|environment|prompt_version|duration_ms|cost\.(usd|source|pricing_version)))$/;
+const allowedMetadata = /^(code\.(filepath|lineno)|gen_ai\.(system|provider\.name|operation\.name|agent\.name|request\.(model|temperature|top_p|top_k|max_tokens)|response\.model|tool\.(name|type|call\.id)|usage\.(input_tokens|output_tokens))|bench\.(component_id|environment|prompt_version|duration_ms|cost\.(usd|source|pricing_version)|guard\.(action|kinds|mode)))$/;
 function cardChecksum(digits: string): boolean {
  const sum = [...digits].reverse().map(Number).reduce((sum,n,i) => sum + (i % 2 ? n * 2 - (n > 4 ? 9 : 0) : n), 0);
  return sum > 0 && sum % 10 === 0;
@@ -96,7 +96,7 @@ function redact(value: unknown, depth = 0, maxItems = 100): unknown {
 export class Bench {
  private readonly options: BenchOptions;
  private readonly endpoint: string;
- private readonly storage = new AsyncLocalStorage<{traceId:string;spanId:string;sampled:boolean; evaluation?: { spans: Span[]; active: boolean; limited: boolean; pending: number }}>();
+ private readonly storage = new AsyncLocalStorage<{traceId:string;spanId:string;sampled:boolean; evaluation?: { spans: Span[]; active: boolean; limited: boolean; pending: number }; attributes?: Record<string, unknown>}>();
  private queue: Trace[] = [];
  private timer: ReturnType<typeof setInterval>;
  private flushing?: Promise<void>;
@@ -172,12 +172,21 @@ export class Bench {
   const parent=this.storage.getStore();
   const traceId=parent?.traceId??randomBytes(16).toString("hex"),spanId=randomBytes(8).toString("hex");
   const sampled=parent?.sampled??Math.random()<(this.options.sampleRate??1),start=Date.now(),durationStart=performance.now();
-  return this.storage.run({traceId,spanId,sampled,evaluation:parent?.evaluation},async()=>{
+  // Attributes added during the span (currentSpan().attributes, e.g. by Guard) are recorded when it ends.
+  const added:Record<string,unknown>={};
+  const withAdded=(value:SpanInput):SpanInput=>Object.keys(added).length?{...value,attributes:{...(value.attributes??{}),...added}}:value;
+  return this.storage.run({traceId,spanId,sampled,evaluation:parent?.evaluation,attributes:added},async()=>{
    if(parent?.evaluation)parent.evaluation.pending++;
-   try{const output=await fn();if(sampled)this.capture({...input,output:input.output === undefined ? output : input.output},traceId,spanId,parent?.spanId,start,"ok",performance.now()-durationStart);return output}
-   catch(error){if(sampled)this.capture(input,traceId,spanId,parent?.spanId,start,"error",performance.now()-durationStart);throw error}
+   try{const output=await fn();if(sampled)this.capture(withAdded({...input,output:input.output === undefined ? output : input.output}),traceId,spanId,parent?.spanId,start,"ok",performance.now()-durationStart);return output}
+   catch(error){if(sampled)this.capture(withAdded(input),traceId,spanId,parent?.spanId,start,"error",performance.now()-durationStart);throw error}
    finally{if(parent?.evaluation)parent.evaluation.pending--}
   });
+ }
+ /** The span of the innermost running `trace()` call, or undefined outside one. Attributes set on
+  * `attributes` are recorded when the span ends (metadata-only capture keeps allow-listed keys only). */
+ currentSpan():{traceId:string;spanId:string;attributes:Record<string,unknown>}|undefined{
+  const store=this.storage.getStore();
+  return store?.attributes&&store.spanId?{traceId:store.traceId,spanId:store.spanId,attributes:store.attributes}:undefined;
  }
  record(input:SpanInput):void{
   const parent=this.storage.getStore();
@@ -285,4 +294,6 @@ export { RuntimeGateway } from './runtime-gateway.js';
 export { BenchPlatform, PlatformError, operationCatalog } from './platform.js';
 export type { OperationId, PlatformOptions, PlatformRequest, PlatformFile } from './platform.js';
 export { BenchSpanExporter, spanToBench } from './otel.js';
+export { Guard, GuardBlocked, spotlight, BLOCKING_KINDS } from './guard.js';
+export type { GuardOptions, GuardResult, GuardFinding, GuardMode, GuardAction, GuardSeverity, GuardFindingKind, GuardSpanSource } from './guard.js';
 export type { ReadableSpanLike } from './otel.js';
