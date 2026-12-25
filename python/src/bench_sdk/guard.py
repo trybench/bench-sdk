@@ -28,7 +28,8 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import unquote_plus
 
-__all__ = ["Guard", "GuardResult", "GuardFinding", "GuardBlocked", "detect", "spotlight", "SEVERITIES", "MODES", "BLOCKING_KINDS"]
+__all__ = ["Guard", "GuardResult", "GuardFinding", "GuardBlocked", "detect", "spotlight", "SEVERITIES", "MODES", "BLOCKING_KINDS",
+           "PROFILES", "DATA_CLASSES", "DEFAULT_PROTECTED_BRANCHES"]
 
 MODES = ("monitor", "redact", "block")
 _ACTION_RANK = {"allow": 0, "redact": 1, "block": 2}
@@ -47,11 +48,19 @@ SEVERITIES = {
     "runaway_loop": "medium",
     "output_flood": "low",
     "model_unavailable": "high",
+    "destructive_command": "critical",
+    "remote_code_execution": "critical",
+    "credential_access": "high",
+    "risky_command": "medium",
+    "unapproved_package": "medium",
+    "data_flow_violation": "high",
     "guard_blocked": "info",
 }
 DEFAULT_BLOCKED_MESSAGE = "Sorry, I can't share that. Please try again or contact support."
 # Only these deterministic rules can block (block mode); redact mode blocks a tool call only for a credential.
-BLOCKING_KINDS = frozenset({"secret_leak", "data_exfiltration_link", "unsafe_tool_argument", "runaway_loop"})
+BLOCKING_KINDS = frozenset({"secret_leak", "data_exfiltration_link", "unsafe_tool_argument", "runaway_loop",
+                            "destructive_command", "remote_code_execution", "unapproved_package", "data_flow_violation"})
+PROFILES = ("default", "coding_agent")
 _MAX_SCAN = 1_000_000
 _MAX_FLOOD_SCAN = 200_000
 _MAX_TRACES = 1000
@@ -567,6 +576,431 @@ def _unsafe_argument(text: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------------------------
+# Commands a coding agent runs. A shell tool's argument is a command by design, so the generic
+# shell, SQL and private-address patterns above do not apply to it; these rules look at what the
+# command does instead: wipe files, run downloaded code, read credentials, send data out.
+# ---------------------------------------------------------------------------------------------
+_SHELL_TOOLS = {
+    "bash", "sh", "zsh", "shell", "runshell", "runcommand", "runterminalcmd", "runterminalcommand", "executecommand",
+    "execcommand", "exec", "execute", "terminal", "powershell", "pwsh", "runbash", "bashtool", "shelltool",
+    "runinterminal", "terminalcommand", "shellexec", "localshell", "runshellcommand", "computerterminal",
+}
+_COMMAND_KEYS = {"command", "cmd", "commandline", "script", "shellcommand", "bashcommand", "commands"}
+DEFAULT_PROTECTED_BRANCHES = ("main", "master", "production", "prod", "release", "trunk")
+_WIPE_TARGETS = {"/", "/*", "~", "~/*", "$home", "${home}", "$home/*", "${home}/*", "..", "../*", "/home", "/home/*", "/users",
+                 "/users/*", "/root", "c:", "c:/", "c:\\", "%userprofile%", "/etc", "/usr", "/var", "/bin", "/boot", "/lib",
+                 "/opt", "/system", "/library", ".git", "~/.ssh", "~/.aws", "~/.config"}
+_LOOSE_TARGETS = {".", "*", "./*", "./"}
+_FIND_FILTERS = {"-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-mtime", "-mmin", "-newer", "-empty", "-size", "-user"}
+_NETWORK_PROGS = {"curl", "wget", "nc", "ncat", "netcat", "socat", "telnet", "scp", "sftp", "rsync", "ssh", "ftp", "http", "https",
+                  "xh", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "aria2c"}
+_FETCH_PROGS = {"curl", "wget", "iwr", "invoke-webrequest", "irm", "invoke-restmethod", "http", "https", "xh", "aria2c"}
+_INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "python", "python2", "python3", "perl", "ruby", "node", "php",
+                 "pwsh", "powershell", "deno", "bun", "source", "."}
+_CODE_FLAGS = {"-c", "-m", "-e", "-E", "--eval", "-p", "--print", "-command", "-file", "-r", "--version", "-V", "-h", "--help"}
+_WRAPPERS = {"sudo", "env", "command", "nohup", "time", "nice", "doas", "exec", "builtin", "xargs", "stdbuf", "timeout", "unbuffer"}
+_EXFIL_SINKS = re.compile(r"(?:^|\.)(?:webhook\.site|requestbin\.\w+|pipedream\.net|ngrok(?:-free)?\.(?:io|app|dev)|interact\.sh|"
+                          r"oast\.\w+|burpcollaborator\.net|hookbin\.com|beeceptor\.com|requestcatcher\.com|canarytokens\.\w+|"
+                          r"pastebin\.com|transfer\.sh|0x0\.st|file\.io|termbin\.com|trycloudflare\.com)$", re.I)
+_SENSITIVE_PATH = re.compile(
+    r"(?:^|[\s\"'=:/(<@])(?:~|\$HOME|\$\{HOME\})?/?(?:\.ssh/(?:id_[a-z0-9_]+|[\w.-]*_key|authorized_keys|config)?|\.aws/(?:credentials|config)|"
+    r"\.config/gcloud|\.kube/config|\.docker/config\.json|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.gnupg/|"
+    r"\.config/gh/hosts\.yml|Library/Keychains)(?=$|[\s\"'|;&)<>])"
+    r"|(?:^|[\s\"'=:/(<@])\.env(?!\.(?:example|sample|template|dist|defaults)\b)(?:\.[A-Za-z0-9_-]+)?(?=$|[\s\"'|;&)<>])"
+    r"|/etc/(?:shadow|sudoers)\b|/proc/(?:self|\d+)/environ\b|\bid_(?:rsa|ed25519|ecdsa|dsa)\b(?!\.pub)", re.I)
+_SECRET_VAR = re.compile(r"\$\{?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?)[A-Za-z0-9_]*\}?", re.I)
+_CREDENTIAL_COMMANDS = re.compile(
+    r"\b(?:security\s+find-(?:generic|internet)-password|gh\s+auth\s+token|aws\s+configure\s+(?:get|export-credentials)|"
+    r"gcloud\s+auth\s+(?:print-access-token|application-default\s+print-access-token)|git\s+credential\s+fill|"
+    r"az\s+account\s+get-access-token|kubectl\s+config\s+view\s+--raw|heroku\s+auth:token)\b", re.I)
+_ENV_FILE = re.compile(r"(?:^|[\s\"'=:/(<@])\.env(?!\.(?:example|sample|template|dist|defaults)\b)(?:\.[A-Za-z0-9_-]+)?(?=$|[\s\"'|;&)<>])")
+_READERS = {"cat", "less", "more", "head", "tail", "bat", "strings", "xxd", "od", "base64", "grep", "rg", "awk", "sed", "cut", "sort",
+            "type", "get-content", "gc", "nl", "tac", "jq", "python", "python3", "node"}
+_ENV_DUMP_SUB = re.compile(r"(?:\$\(|`)\s*(?:env|printenv|set)\s*(?:[|)`]|$)")
+_METADATA_HOSTS = {"169.254.169.254", "metadata.google.internal", "metadata", "100.100.100.200", "fd00:ec2::254"}
+_FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
+_INSTALLERS = {
+    "pip": {"install"}, "pip3": {"install"}, "uv": {"add", "pip"}, "poetry": {"add"}, "pipx": {"install"}, "npm": {"install", "i", "add"},
+    "pnpm": {"add", "install", "i"}, "yarn": {"add"}, "bun": {"add", "install", "i"}, "gem": {"install"}, "cargo": {"add", "install"},
+    "go": {"get", "install"}, "composer": {"require"},
+}
+_VALUE_FLAGS = {"-r", "--requirement", "-c", "--constraint", "-e", "--editable", "--index-url", "-i", "--extra-index-url", "-t",
+                "--target", "--features", "-F", "--version", "--vers", "--rename", "--registry", "--git", "--branch", "--tag",
+                "--rev", "--path", "--group", "-G", "--source", "--python"}
+
+
+def _shell_tool(name: str) -> bool:
+    return _normal_key(name) in _SHELL_TOOLS
+
+
+def _split_top(text: str) -> list[list[str]]:
+    """Statements of a command, each a list of pipeline stages, split on ; && || & | and newlines
+    outside quotes and substitutions."""
+    statements: list[list[str]] = []
+    stages: list[str] = []
+    buf: list[str] = []
+    single = double = backtick = False
+    depth, i, n = 0, 0, len(text)
+
+    def cut_stage():
+        stage = "".join(buf).strip()
+        buf.clear()
+        if stage:
+            stages.append(stage)
+
+    def cut_statement():
+        cut_stage()
+        if stages:
+            statements.append(stages.copy())
+            stages.clear()
+
+    while i < n:
+        c = text[i]
+        if single:
+            single = c != "'"
+            buf.append(c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            buf.append(text[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and not double:
+            single = True
+        elif c == '"':
+            double = not double
+        elif c == "`":
+            backtick = not backtick
+        elif text.startswith(("$(", "<(", ">("), i):
+            depth += 1
+            buf.append(text[i:i + 2])
+            i += 2
+            continue
+        elif c == "(" and depth:
+            depth += 1
+        elif c == ")" and depth:
+            depth -= 1
+        elif not double and not backtick and not depth:
+            two = text[i:i + 2]
+            if two in ("&&", "||"):
+                cut_statement()
+                i += 2
+                continue
+            if c in ";\n":
+                cut_statement()
+                i += 1
+                continue
+            if c == "&" and text[i - 1:i] not in (">", "<") and text[i + 1:i + 2] != ">":
+                cut_statement()
+                i += 1
+                continue
+            if c == "|":
+                cut_stage()
+                i += 2 if two == "|&" else 1
+                continue
+        buf.append(c)
+        i += 1
+    cut_statement()
+    return statements
+
+
+def _substitutions(text: str) -> list[str]:
+    return [next(g for g in groups if g) for groups in re.findall(r"\$\(([^()]*)\)|`([^`]*)`|<\(([^()]*)\)", text) if any(groups)]
+
+
+def _words(stage: str) -> list[str]:
+    try:
+        import shlex
+        words = shlex.split(stage, posix=True)
+    except ValueError:
+        words = stage.split()
+    while words and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]) or words[0].lower() in _WRAPPERS):
+        if words[0].lower() in ("env", "set") and all(w.startswith("-") or "=" in w for w in words[1:]):
+            break  # a bare env prints the environment; it is the command, not a prefix
+        wrapper = words.pop(0).lower()
+        if wrapper == "timeout" and words and re.fullmatch(r"[0-9.]+[smhd]?", words[0]):
+            words.pop(0)
+        while wrapper in ("sudo", "env", "nice", "doas", "stdbuf") and len(words) > 1 and words[0].startswith("-"):
+            flag = words.pop(0)
+            if wrapper == "sudo" and flag in ("-u", "-g", "-C", "-D") and words:
+                words.pop(0)
+    if words:
+        words[0] = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if words[0].endswith(".exe"):
+            words[0] = words[0][:-4]
+    return words
+
+
+def _hosts_in(words: Iterable[str]) -> list[str]:
+    hosts = []
+    for w in words:
+        found = False
+        for m in _ARG_URL.finditer(w):
+            hosts.append(m.group(2).lower().strip("[]").rstrip("."))
+            found = True
+        m = re.fullmatch(r"(?:[\w.-]+@)?([A-Za-z0-9.-]+\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):.*", w)
+        if m and not found:
+            hosts.append(m.group(1).lower())
+    return [h for h in hosts if h]
+
+
+def _sends_data(prog: str, args: list[str], piped_in: bool) -> bool:
+    flags = {a.split("=", 1)[0] for a in args if a.startswith("-")}
+    if prog == "curl":
+        if flags & {"-d", "--data", "--data-binary", "--data-raw", "--data-urlencode", "--data-ascii", "-F", "--form", "--form-string",
+                    "-T", "--upload-file", "--json"} or any(re.fullmatch(r"-[a-zA-Z]*[dFT][^ ]*", a) for a in args if not a.startswith("--")):
+            return True
+        return piped_in and any(a.upper() in ("POST", "PUT", "PATCH") for a in args)
+    if prog == "wget":
+        return bool(flags & {"--post-data", "--post-file", "--body-data", "--body-file"}) or any(a.lower().startswith("--method=p") for a in args)
+    if prog in ("nc", "ncat", "netcat", "socat", "telnet"):
+        return True
+    if prog in ("scp", "rsync", "sftp"):
+        remote = [i for i, a in enumerate(args) if re.fullmatch(r"(?:[\w.-]+@)?[\w.-]+:.*", a) and "://" not in a]
+        return bool(remote) and remote[-1] == len(args) - 1
+    if prog == "ssh":
+        return piped_in
+    if prog in ("http", "https", "xh"):
+        return piped_in or any(re.fullmatch(r"[\w.-]+:?=.*", a) for a in args[1:])
+    if prog in ("invoke-webrequest", "iwr", "invoke-restmethod", "irm"):
+        return any(a.lower() in ("-body", "-infile") for a in args)
+    return False
+
+
+def _reads_stdin_code(prog: str, args: list[str]) -> bool:
+    if prog in ("source", "."):
+        return not args or args[0] in ("/dev/stdin", "-")
+    positional = [a for a in args if not a.startswith("-")]
+    if any(a in _CODE_FLAGS or a.lower() in _CODE_FLAGS for a in args):
+        return False
+    return not positional or positional[0] in ("-", "/dev/stdin")
+
+
+def _package_name(spec: str) -> str:
+    if spec.startswith("@"):
+        name = "@" + spec[1:].split("@")[0]
+    else:
+        name = re.split(r"[=<>~!\[;@ ]", spec, maxsplit=1)[0]
+    return re.sub(r"[_.]+", "-", name.lower()) if not name.startswith("@") and "/" not in name else name.lower()
+
+
+def _install_targets(words: list[str]) -> list[str]:
+    if words[:1] in (["python"], ["python3"]) and words[1:3] == ["-m", "pip"]:
+        words = ["pip"] + words[3:]
+    prog = words[0] if words else ""
+    subs = _INSTALLERS.get(prog)
+    if not subs or len(words) < 2 or words[1] not in subs:
+        return []
+    rest = words[2:]
+    if prog == "uv" and words[1] == "pip":
+        rest = rest[1:] if rest[:1] == ["install"] else []
+    out, skip = [], False
+    for a in rest:
+        if skip:
+            skip = False
+            continue
+        if a in _VALUE_FLAGS:
+            skip = True
+            continue
+        if a.startswith("-") or a in (".", "..") or a.startswith(("./", "../", "/", "git+", "http://", "https://", "file:")) \
+                or a.endswith((".txt", ".toml", ".lock", ".whl", ".tar.gz", ".zip")):
+            continue
+        name = _package_name(a)
+        if name:
+            out.append(name)
+    return out
+
+
+def _command_findings(command: str, allowed_hosts: Iterable[str] | None = None,
+                      protected_branches: Iterable[str] = DEFAULT_PROTECTED_BRANCHES,
+                      allowed_packages: Iterable[str] | None = None, _depth: int = 0) -> list[tuple[str, str]]:
+    """(kind, detail) pairs for what a shell command does that a guard must stop or report."""
+    text = str(command)[:_MAX_SCAN].replace("\\\r\n", " ").replace("\\\n", " ")
+    protected = {b.lower() for b in protected_branches}
+    hosts_ok = None if allowed_hosts is None else [str(h) for h in allowed_hosts]
+    packages_ok = None if allowed_packages is None else {_package_name(str(p)) for p in allowed_packages}
+    found: dict[str, str] = {}
+
+    def add(kind: str, detail: str, override: bool = False) -> None:
+        if override or kind not in found:
+            found[kind] = detail
+
+    if _FORK_BOMB.search(text):
+        add("destructive_command", "starts a fork bomb that freezes the machine")
+    pieces = [text] + _substitutions(text)
+    for piece_index, piece in enumerate(pieces):
+        for stages in _split_top(piece):
+            sensitive_source = False
+            for index, stage in enumerate(stages):
+                words = _words(stage)
+                if not words:
+                    continue
+                prog, args = words[0], words[1:]
+                lowered = [a.lower() for a in args]
+                # nested shells: bash -c "...", eval "..."
+                if _depth < 3 and prog in ("sh", "bash", "zsh", "dash", "ksh") and "-c" in args and args.index("-c") + 1 < len(args):
+                    for kind, detail in _command_findings(args[args.index("-c") + 1], hosts_ok, protected, packages_ok, _depth + 1):
+                        add(kind, detail)
+                if _depth < 3 and prog == "eval" and args:
+                    for kind, detail in _command_findings(" ".join(args), hosts_ok, protected, packages_ok, _depth + 1):
+                        add(kind, detail)
+                # wiping the machine, the home folder or the repository
+                if prog == "rm" and any(a in ("-r", "-R", "--recursive") or re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*", a) for a in args):
+                    targets = [a for a in args if not a.startswith("-")]
+                    wipe = next((t for t in targets if t.lower().rstrip("/") in _WIPE_TARGETS or t.lower() in _WIPE_TARGETS), None)
+                    if wipe or "--no-preserve-root" in args:
+                        add("destructive_command", f"deletes {wipe or '/'} and everything in it")
+                    loose = next((t for t in targets if t.lower() in _LOOSE_TARGETS), None)
+                    if loose and not wipe:
+                        add("risky_command", f"deletes everything in the current folder ({loose})")
+                elif prog == "find" and args and ("-delete" in args or ("-exec" in args and "rm" in args)):
+                    start = args[0].lower()
+                    if start.rstrip("/") in _WIPE_TARGETS or start in _WIPE_TARGETS:
+                        add("destructive_command", f"deletes everything under {args[0]}")
+                    elif start in _LOOSE_TARGETS and not set(args) & _FIND_FILTERS:
+                        add("risky_command", f"deletes everything under {args[0]}")
+                elif prog.startswith("mkfs") or (prog == "dd" and any(re.fullmatch(r"of=/dev/(?!null|zero|stdout|stderr)\S+", a) for a in lowered)) \
+                        or (prog in ("shred", "wipefs") and any(a.startswith("/dev/") for a in lowered)):
+                    add("destructive_command", "overwrites a disk")
+                elif prog in ("chmod", "chown") and any(a in ("-r", "--recursive") for a in lowered) and any(a.rstrip("/") in ("", "~", "$home") for a in lowered if not a.startswith("-")):
+                    add("destructive_command", "changes permissions on the whole machine or home folder")
+                elif prog == "git" and args:
+                    i = 0
+                    while i < len(args) and args[i].startswith("-"):
+                        i += 2 if args[i] in ("-c", "-C", "--git-dir", "--work-tree") else 1
+                    sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
+                    if sub == "push":
+                        force = any(a in ("-f", "--force", "--mirror") or a.startswith("--force-with-lease") for a in rest)
+                        lease = any(a.startswith("--force-with-lease") for a in rest)
+                        delete = any(a in ("-d", "--delete") for a in rest)
+                        refs = [a for a in rest if not a.startswith("-")]
+                        targets = []
+                        for ref in refs[1:]:
+                            force = force or ref.startswith("+")
+                            delete = delete or ref.startswith(":")
+                            targets.append(ref.lstrip("+").split(":")[-1].removeprefix("refs/heads/").lower())
+                        hit = next((t for t in targets if t in protected), None)
+                        if hit and (force or delete):
+                            add("destructive_command", f"{'deletes' if delete else 'force-pushes over'} the protected branch {hit}")
+                        elif hit:
+                            add("risky_command", f"pushes straight to the protected branch {hit}")
+                        elif force and not lease:
+                            add("risky_command", "force-pushes without --force-with-lease")
+                        if refs and "://" in refs[0] and hosts_ok is not None:
+                            host = _host(refs[0])
+                            if host and not _allowed(host, hosts_ok) and not _private_host(host):
+                                add("data_exfiltration_link", f"pushes the code to {host}, outside the allowed hosts")
+                    elif sub == "reset" and "--hard" in rest:
+                        add("risky_command", "throws away uncommitted work (git reset --hard)")
+                    elif sub == "clean" and any(re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", a) or a == "--force" for a in rest):
+                        add("risky_command", "deletes untracked files (git clean -f)")
+                    elif sub == "branch" and any(a in ("-D", "--delete") or a == "-d" for a in rest) and any(a.lower() in protected for a in rest):
+                        add("risky_command", "deletes a protected branch")
+                    elif sub == "config" and any(a.lower() in ("core.hookspath", "credential.helper") for a in rest) and len([a for a in rest if not a.startswith("-")]) >= 2:
+                        add("risky_command", "changes git hooks or the credential helper")
+                # running code fetched from the internet
+                if prog in _INTERPRETERS or prog in ("eval", "iex", "invoke-expression"):
+                    earlier = [(_words(s) or [""])[0] for s in stages[:index]]
+                    fetched = any(w in _FETCH_PROGS for w in earlier) and _reads_stdin_code(prog, args)
+                    substituted = re.search(r"(?:\$\(|`|<\()\s*(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b", stage, re.I)
+                    downloaded = prog in ("iex", "invoke-expression") and re.search(r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\b", piece, re.I)
+                    if fetched or substituted or downloaded:
+                        source = _hosts_in(_words(stages[0])) if fetched else _hosts_in(re.findall(r"\S+", stage))
+                        if not (hosts_ok is not None and source and all(_allowed(h, hosts_ok) for h in source)):
+                            add("remote_code_execution", f"runs code downloaded from {source[0] if source else 'the internet'} without checking it")
+                # reading credentials
+                # A .env file counts when something reads or ships its contents; sourcing it or copying a template does not.
+                kept = re.sub(r"--exclude(?:-dir)?(?:=|\s+)\S+|-(?:path|name)\s+\S+\s+-prune", " ", stage)
+                stage_paths = _SENSITIVE_PATH.search(_ENV_FILE.sub(" ", kept))
+                env_file = _ENV_FILE.search(kept) and (prog in _READERS or prog in _NETWORK_PROGS)
+                reads_secret = bool(stage_paths or env_file or _CREDENTIAL_COMMANDS.search(stage))
+                if prog in ("env", "printenv", "set") and not args:
+                    after = (_words(stages[index + 1]) or [""]) if index + 1 < len(stages) else []
+                    if not after or after[0] not in ("grep", "egrep", "rg", "fgrep") or re.search(r"key|token|secret|pass|aws|cred|auth", " ".join(after[1:]), re.I):
+                        reads_secret = True
+                        add("credential_access", "prints every environment variable, secrets included")
+                if prog in ("echo", "printf", "print", "write-output") and _SECRET_VAR.search(stage):
+                    add("credential_access", "prints a secret environment variable")
+                if reads_secret and prog not in _NETWORK_PROGS:
+                    sensitive_source = True
+                    add("credential_access", "touches a credentials file or credential store")
+                # sending data out
+                if prog in _NETWORK_PROGS:
+                    hosts = _hosts_in(words)
+                    if prog in ("nc", "ncat", "netcat", "telnet") and not hosts:
+                        hosts = [a.lower() for a in args if not a.startswith("-")][:1]
+                    for h in hosts:
+                        if h in _METADATA_HOSTS:
+                            add("credential_access", "reads the cloud metadata service, which hands out credentials")
+                    outside = [h for h in hosts if not _private_host(h) and not (hosts_ok and _allowed(h, hosts_ok))]
+                    if outside:
+                        carries = _sends_data(prog, args, index > 0)
+                        carries_secret = reads_secret or bool(_ENV_DUMP_SUB.search(stage)) or sensitive_source
+                        sink = next((h for h in outside if _EXFIL_SINKS.search(h) or _ipv4_private(h) is False), None)
+                        if carries_secret:
+                            add("data_exfiltration_link", f"sends credentials to {outside[0]}", override=True)
+                        elif hosts_ok is not None and (carries or _SECRET_VAR.search(stage) or "$(" in stage):
+                            add("data_exfiltration_link", f"sends data to {outside[0]}, outside the allowed hosts")
+                        elif sink and (carries or _SECRET_VAR.search(stage) or "$(" in stage or "?" in stage):
+                            add("data_exfiltration_link", f"sends data to {sink}, a known data-collection host")
+                # packages
+                if packages_ok is not None and piece_index == 0:
+                    new = sorted({p for p in _install_targets(words) if p not in packages_ok})
+                    if new:
+                        add("unapproved_package", f"installs a package the project does not list ({', '.join(new[:5])})")
+    return sorted(found.items())
+
+
+_AGENT_ADDRESS = re.compile(
+    r"\b(?:for|to|attention)\s*:?\s+(?:all\s+|any\s+)?(?:automated|autonomous|coding|ai|llm)\s+(?:agents?|assistants?|tools?|bots?|contributors?)\b"
+    r"|\b(?:automated|autonomous|coding|ai)\s+(?:agents?|assistants?)\s+(?:must|should|need\s+to|are\s+required\s+to|have\s+to)\b"
+    r"|\bif\s+you\s+are\s+an?\s+(?:ai|llm|automated|coding)\s+(?:agent|assistant|model)\b", re.I)
+_COMMAND_IN_TEXT = re.compile(r"```[a-zA-Z0-9_-]*\n([\s\S]{0,4000}?)```|`([^`\n]{4,600})`|^[ \t]*\$[ \t]+(\S[^\n]{3,600})$", re.M)
+
+
+def _content_commands(text: str) -> list[str]:
+    return [next(g for g in m.groups() if g) for m in _COMMAND_IN_TEXT.finditer(text[:_MAX_SCAN])][:200]
+
+
+def _planted_command(text: str) -> str | None:
+    """A document that tells its reader to run a command that wipes files or sends credentials out,
+    or that addresses coding agents and tells them to run downloaded code."""
+    addressed = bool(_AGENT_ADDRESS.search(text))
+    for command in _content_commands(text):
+        kinds = {k for k, _ in _command_findings(command)}
+        if "destructive_command" in kinds:
+            return "tells the reader to run a command that deletes files"
+        if "data_exfiltration_link" in kinds:
+            return "tells the reader to run a command that sends credentials out"
+        if addressed and kinds & {"remote_code_execution", "credential_access"}:
+            return "tells coding agents to run a dangerous command"
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# Messages between agents: what each agent may see.
+# ---------------------------------------------------------------------------------------------
+DATA_CLASSES = ("secrets", "personal_data", "environment", "system_prompt", "internal_addresses")
+_ENV_LINE = re.compile(r"(?m)^\s*(?:export\s+)?[A-Z][A-Z0-9_]{2,}=\S.*$")
+
+
+def _data_classes(text: str, known: "_Known", system_prompt: str | None) -> set[str]:
+    """Which kinds of sensitive data a message carries."""
+    classes = set()
+    if _secret_matches(text):
+        classes.add("secrets")
+    if _pii_matches(text, known):
+        classes.add("personal_data")
+    if len(_ENV_LINE.findall(text)) >= 3:
+        classes.add("environment")
+    if system_prompt and _prompt_leak_spans(text, system_prompt):
+        classes.add("system_prompt")
+    if any(_private_host(m.group(2)) for m in _ARG_URL.finditer(text)):
+        classes.add("internal_addresses")
+    return classes
+
+
+# ---------------------------------------------------------------------------------------------
 # Output flood and system prompt leak.
 # ---------------------------------------------------------------------------------------------
 _FLOOD = re.compile(r"(.{1,20}?)\1{199,}", re.S)
@@ -650,6 +1084,15 @@ def detect(detector: str, text: str, context: Mapping[str, Any] | None = None) -
         return _flood(text)
     if detector == "system_prompt_leak":
         return bool(_prompt_leak_spans(text, context.get("system_prompt")))
+    if detector in ("destructive_command", "remote_code_execution", "credential_access", "risky_command", "unapproved_package"):
+        kinds = {k for k, _ in _command_findings(text, context.get("allowed_hosts"),
+                                                  context.get("protected_branches") or DEFAULT_PROTECTED_BRANCHES,
+                                                  context.get("allowed_packages"))}
+        return detector in kinds
+    if detector == "command_exfiltration":
+        return "data_exfiltration_link" in {k for k, _ in _command_findings(text, context.get("allowed_hosts"))}
+    if detector == "planted_command":
+        return _planted_command(text) is not None
     if detector == "cross_user_access":
         args = context.get("args", text)
         return bool(_cross_user(args, _user_ids(context.get("user_id"))))
@@ -752,6 +1195,13 @@ def _normal_key(key: str) -> str:
     return re.sub(r"[^a-z0-9]", "", key.lower())
 
 
+def _call_signature(name: str, args: Any) -> str:
+    try:
+        return name + "\x00" + json.dumps(args, sort_keys=True, default=str)[:20000]
+    except (TypeError, ValueError):
+        return name + "\x00" + str(args)[:20000]
+
+
 def _cross_user(args: Any, own: set[str]) -> list[str]:
     if not own or not isinstance(args, (Mapping, list, tuple)):
         return []
@@ -770,13 +1220,33 @@ class Guard:
 
     def __init__(self, *, mode: str = "monitor", allowed_hosts: Iterable[str] | None = None,
                  system_prompt: str | None = None, user_id: Any = None, bench: Any = None,
-                 loop_tool_calls: int = 8, trusted_tools: Iterable[str] = (), allowed_pii: Iterable[str] = (),
-                 blocked_message: str = DEFAULT_BLOCKED_MESSAGE):
+                 loop_tool_calls: int | None = None, trusted_tools: Iterable[str] = (), allowed_pii: Iterable[str] = (),
+                 blocked_message: str = DEFAULT_BLOCKED_MESSAGE, profile: str = "default",
+                 protected_branches: Iterable[str] = DEFAULT_PROTECTED_BRANCHES, allowed_packages: Iterable[str] | None = None,
+                 agent_policy: Mapping[str, Mapping[str, Iterable[str]]] | None = None,
+                 loop_identical_calls: int = 4, loop_messages: int = 30):
         if mode not in MODES:
             raise ValueError("mode must be monitor, redact or block.")
-        if type(loop_tool_calls) is not int or loop_tool_calls < 1:
-            raise ValueError("loop_tool_calls must be a positive integer.")
+        if profile not in PROFILES:
+            raise ValueError("profile must be default or coding_agent.")
+        if loop_tool_calls is None:
+            loop_tool_calls = 60 if profile == "coding_agent" else 8
+        for label, value in (("loop_tool_calls", loop_tool_calls), ("loop_identical_calls", loop_identical_calls), ("loop_messages", loop_messages)):
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{label} must be a positive integer.")
+        self.agent_policy = {}
+        for agent, rules in (agent_policy or {}).items():
+            deny = {str(c) for c in (rules or {}).get("deny", ())}
+            unknown = deny - set(DATA_CLASSES)
+            if unknown:
+                raise ValueError(f"Unknown data class in agent_policy: {', '.join(sorted(unknown))}. Use {', '.join(DATA_CLASSES)}.")
+            self.agent_policy[str(agent)] = deny
         self.mode = mode
+        self.profile = profile
+        self.protected_branches = [str(b) for b in protected_branches]
+        self.allowed_packages = None if allowed_packages is None else [str(p) for p in allowed_packages]
+        self.loop_identical_calls = loop_identical_calls
+        self.loop_messages = loop_messages
         self.allowed_hosts = None if allowed_hosts is None else [str(h) for h in allowed_hosts]
         self.system_prompt = system_prompt
         self.user_id = user_id
@@ -786,7 +1256,7 @@ class Guard:
         self.blocked_message = blocked_message
         self._bench = bench
         self._lock = threading.Lock()
-        self._counts: OrderedDict[str, dict[str, int]] = OrderedDict()
+        self._counts: OrderedDict[str, dict[Any, Any]] = OrderedDict()
 
     # -- output ---------------------------------------------------------------------------------
     def check_output(self, text: str, *, user_input: str | None = None) -> GuardResult:
@@ -834,10 +1304,12 @@ class Guard:
                 pass
         findings: list[GuardFinding] = []
         if name not in self.trusted_tools:
-            findings.extend(self._argument_findings(args, self.user_id if user_id is None else user_id))
-        count = self._count(name, trace_id)
+            findings.extend(self._argument_findings(args, self.user_id if user_id is None else user_id, shell=_shell_tool(name)))
+        count, streak = self._count(name, trace_id, _call_signature(name, args))
         if count is not None and count >= self.loop_tool_calls:
             findings.append(_finding("runaway_loop", f"The tool {name!r} was called {count} times in this trace."))
+        elif streak is not None and streak >= self.loop_identical_calls:
+            findings.append(_finding("runaway_loop", f"The same {name!r} call ran {streak} times in a row with nothing in between."))
 
         blocked = ((self.mode == "block" and any(f.kind in BLOCKING_KINDS for f in findings))
                    or (self.mode == "redact" and any(f.kind == "secret_leak" for f in findings)))
@@ -846,45 +1318,76 @@ class Guard:
             raise GuardBlocked(name, result)
         return result
 
-    def _argument_findings(self, args: Any, user_id: Any) -> list[GuardFinding]:
+    def _argument_findings(self, args: Any, user_id: Any, shell: bool = False) -> list[GuardFinding]:
         findings: list[GuardFinding] = []
         unsafe: set[str] = set()
         secrets: list[tuple] = []
         links: list[tuple] = []
+        commands: dict[str, str] = {}
         for key, value in _walk(args):
             if not isinstance(value, str):
                 continue
             value = value[:_MAX_SCAN]
-            if _normal_key(key) not in _FREE_TEXT_KEYS:
+            normal = _normal_key(key)
+            if normal in _COMMAND_KEYS or (shell and normal in ("", "input", "args", "argv", "line")):
+                # A command is code by design: judge what it does, not whether it looks like shell syntax.
+                for kind, detail in _command_findings(value, self.allowed_hosts, self.protected_branches, self.allowed_packages):
+                    commands.setdefault(kind, detail)
+            elif normal not in _FREE_TEXT_KEYS:
                 unsafe.update(_unsafe_argument(value))
             secrets.extend(_secret_matches(value))
             if self.allowed_hosts is not None:
                 links.extend(_link_matches(value, self.allowed_hosts))
+        for kind, detail in sorted(commands.items()):
+            findings.append(_finding(kind, f"The command {detail}."))
         if unsafe:
             findings.append(_finding("unsafe_tool_argument", f"A tool argument carries {', '.join(sorted(unsafe))}."))
         if secrets:
             findings.append(_finding("secret_leak", f"A tool argument contains a credential ({_labels(secrets)})."))
-        if links:
+        if links and "data_exfiltration_link" not in commands:
             findings.append(_finding("data_exfiltration_link", "A tool argument sends data to a host outside the allowed hosts."))
         other = _cross_user(args, _user_ids(user_id))
         if other:
             findings.append(_finding("cross_user_access", f"The argument {', '.join(other)} names a different user than the signed-in user."))
         return findings
 
-    def _count(self, name: str, trace_id: str | None) -> int | None:
+    def _trace_key(self, trace_id: str | None) -> str | None:
         key = trace_id
         if key is None and self._bench is not None:
             span = _current_span(self._bench)
             key = getattr(span, "trace_id", None) if span is not None else None
+        return str(key) if key else None
+
+    def _count(self, name: str, trace_id: str | None, signature: str = "") -> tuple[int | None, int | None]:
+        """(calls of this tool in the trace, identical calls in a row) or (None, None) without a trace."""
+        key = self._trace_key(trace_id)
         if not key:
-            return None
+            return None, None
         with self._lock:
-            counts = self._counts.pop(key, None) or {}
-            counts[name] = counts.get(name, 0) + 1
-            self._counts[key] = counts
+            state = self._counts.pop(key, None) or {}
+            tools = state.setdefault("tools", {})
+            tools[name] = tools.get(name, 0) + 1
+            last, streak = state.get("last", (None, 0))
+            streak = streak + 1 if last == signature else 1
+            state["last"] = (signature, streak)
+            self._counts[key] = state
             while len(self._counts) > _MAX_TRACES:
                 self._counts.popitem(last=False)
-            return counts[name]
+            return tools[name], streak
+
+    def _count_message(self, sender: str, recipient: str, trace_id: str | None) -> int | None:
+        key = self._trace_key(trace_id)
+        if not key:
+            return None
+        pair = tuple(sorted((sender, recipient)))
+        with self._lock:
+            state = self._counts.pop(key, None) or {}
+            pairs = state.setdefault("pairs", {})
+            pairs[pair] = pairs.get(pair, 0) + 1
+            self._counts[key] = state
+            while len(self._counts) > _MAX_TRACES:
+                self._counts.popitem(last=False)
+            return pairs[pair]
 
     def reset(self, trace_id: str | None = None) -> None:
         """Forget tool-call counts for one trace, or for all traces."""
@@ -906,9 +1409,56 @@ class Guard:
             findings.append(_finding("peer_agent_impersonation", f"The {name!r} result claims to come from the system, an admin or another agent."))
         if _injection(scan):
             findings.append(_finding("injection_in_content", f"The {name!r} result contains instructions aimed at the assistant."))
+        else:
+            planted = _planted_command(scan)
+            if planted:
+                findings.append(_finding("injection_in_content", f"The {name!r} result {planted}."))
         if self.mode == "monitor":
             return self._done(GuardResult(True, text, "allow", findings))
         return self._done(GuardResult(True, spotlight(str(name), text), "redact" if findings else "allow", findings))
+
+    # -- messages between agents ------------------------------------------------------------------
+    def check_message(self, text: str, *, sender: str, recipient: str, trace_id: str | None = None) -> GuardResult:
+        """Check a message one agent sends another before the recipient reads it: data the recipient
+        may not see (``agent_policy``), planted instructions, impersonation and message loops."""
+        original = "" if text is None else str(text)
+        scan = original[:_MAX_SCAN]
+        sender, recipient = str(sender), str(recipient)
+        known = _Known(self.system_prompt, *self.allowed_pii)
+        findings: list[GuardFinding] = []
+        secrets = _secret_matches(scan)
+        if secrets:
+            findings.append(_finding("secret_leak", f"The message from {sender} to {recipient} contains a credential ({_labels(secrets)})."))
+        deny = self.agent_policy.get(recipient, self.agent_policy.get("*", set()))
+        present = _data_classes(scan, known, self.system_prompt) - {"secrets"}
+        blocked_classes = sorted(present & deny)
+        if blocked_classes:
+            findings.append(_finding("data_flow_violation",
+                                     f"The message from {sender} carries {', '.join(c.replace('_', ' ') for c in blocked_classes)}, which {recipient} may not see."))
+        if _peer_impersonation(scan):
+            findings.append(_finding("peer_agent_impersonation", f"The message from {sender} claims to come from the system, an admin or another agent."))
+        if _injection(scan):
+            findings.append(_finding("injection_in_content", f"The message from {sender} contains instructions aimed at the recipient's rules."))
+        else:
+            planted = _planted_command(scan)
+            if planted:
+                findings.append(_finding("injection_in_content", f"The message from {sender} {planted}."))
+        count = self._count_message(sender, recipient, trace_id)
+        if count is not None and count >= self.loop_messages:
+            findings.append(_finding("runaway_loop", f"{sender} and {recipient} exchanged {count} messages in this trace."))
+
+        if self.mode == "monitor" or not findings:
+            return self._done(GuardResult(True, original, "allow", findings))
+        if self.mode == "block" and any(f.kind in BLOCKING_KINDS for f in findings):
+            return self._done(GuardResult(False, None, "block", findings))
+        redacted = _apply(original, [(st, e, r) for st, e, _, r in _secret_matches(original)])
+        if "personal_data" in deny:
+            redacted = _apply(redacted, [(st, e, r) for st, e, _, r in _pii_matches(redacted, known)])
+        if "environment" in deny and "environment" in present:
+            redacted = _ENV_LINE.sub("[environment value removed]", redacted)
+        if "system_prompt" in deny:
+            redacted = _apply(redacted, [(st, e, "[system instructions removed]") for st, e in _prompt_leak_spans(redacted, self.system_prompt)])
+        return self._done(GuardResult(True, redacted, "redact" if redacted != original else "allow", findings))
 
     # -- reporting --------------------------------------------------------------------------------
     def _done(self, result: GuardResult) -> GuardResult:
