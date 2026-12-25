@@ -31,7 +31,7 @@
     "@types/node": "^22.0.0",
     "typescript": "^5.9.0"
   },
-  "homepage": "https://www.usebench.ai/docssdk/typescript",
+  "homepage": "https://www.usebench.ai/docs/sdk/typescript",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/trybench/bench-sdk.git"

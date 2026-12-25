@@ -6,7 +6,7 @@ rust-version = "1.88"
 description = "Trace AI applications and test their behavior with Bench"
 license = "Apache-2.0"
 repository = "https://github.com/trybench/bench-sdk"
-documentation = "https://www.usebench.ai/docssdk/rust"
+documentation = "https://www.usebench.ai/docs/sdk/rust"
 readme = "README.md"
 include = ["src/**", "tests/**", "examples/**", "README.md", "LICENSE", "Cargo.toml"]
 
