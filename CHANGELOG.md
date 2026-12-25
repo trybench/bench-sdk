@@ -1,13 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (beta)
 
 - Runtime guard (Python and TypeScript): `Guard` checks model output (`check_output` / `checkOutput`), tool calls (`check_tool_call` / `checkToolCall`) and tool results (`check_tool_result` / `checkToolResult`) inside the application, in `monitor` (default), `redact` or `block` mode. It finds credentials, personal data the user did not give, links that send data to hosts outside `allowed_hosts`, system prompt repetition, output floods, unsafe tool arguments, another user's id, tool-call loops per trace, and planted instructions or peer-agent impersonation in tool results. Only deterministic rules block (`GuardBlocked` for tool calls); heuristic findings are reported, masked or wrapped as data. Pure: no network call, no new dependency. Its detectors pass the same parity fixtures as Bench's production security scan. Not in the Go and Rust clients yet.
 - With a Bench client the guard records `bench.guard.action`, `bench.guard.kinds` and `bench.guard.mode` on the current span; the trace metadata allow-list (Python and TypeScript) keeps these attributes in metadata-only mode. Never the secret or personal data itself.
 - New span hook: `Bench.current_span()` / `bench.currentSpan()` returns the running span, and Python `Span.set_attribute` adds an attribute to it (the caller's attributes dict is not changed).
-
-## 0.3.0 (beta)
-
 - Platform client (all four clients): the operation catalog is synced with the API and now lists 164 operations. 17 are new:
   - fixes Bench prepares after a check: `get_run_fixes`, `replan_run_fixes`, `open_run_fix_pr`, `open_fix_pr` (one pull request for a whole fix bundle), `list_system_fixes`, `get_automation_level`, `set_automation_level`. Fix results include the security test results of the check.
   - inbox: `get_inbox`, `dismiss_inbox_item`.
