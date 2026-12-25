@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (beta)
 
 - Runtime guard (Python and TypeScript): an image address that packs `name=value` pairs into one encoded parameter (`?d=order%3D1001%26name%3DSam`) is now reported as `data_exfiltration_link`, and removed in `redact` and `block` mode. Bench's production scan already caught it. Ordinary resized images and badges are not affected.
 
