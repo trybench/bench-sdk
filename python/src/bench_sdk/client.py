@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 
 _SENSITIVE = re.compile(r"authorization|cookie|password|secret|token|api.?key|email|phone|address|user.?id|(?:first|last|full).?name|card.?number", re.I)
-_METADATA = re.compile(r"^(code\.(filepath|lineno)|gen_ai\.(system|provider\.name|operation\.name|agent\.name|request\.(model|temperature|top_p|top_k|max_tokens)|response\.model|tool\.(name|type|call\.id)|usage\.(input_tokens|output_tokens))|bench\.(component_id|environment|prompt_version|duration_ms|cost\.(usd|source|pricing_version)))$")
+_METADATA = re.compile(r"^(code\.(filepath|lineno)|gen_ai\.(system|provider\.name|operation\.name|agent\.name|request\.(model|temperature|top_p|top_k|max_tokens)|response\.model|tool\.(name|type|call\.id)|usage\.(input_tokens|output_tokens))|bench\.(component_id|environment|prompt_version|duration_ms|cost\.(usd|source|pricing_version)|guard\.(action|kinds|mode)))$")
 _SECRETS = re.compile(r"(?<![A-Za-z])(?:bench_sk_|apikey_|sk-)[a-zA-Z0-9_-]{8,}|Bearer\s+[a-zA-Z0-9._~+/-]+", re.I)
 _EMAIL = re.compile(r"(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.I)
 _PHONE = re.compile(r"\+\d[\d ()-]{8,}\d")
@@ -127,9 +127,22 @@ class Span:
         self.name, self.kind, self.input = name, kind, input
         self.attributes, self.model, self.component_id = attributes or {}, model, component_id
         self.output: Any = None
+        self.trace_id: str | None = None
+        self.span_id: str | None = None
+        self._own_attributes = False
 
     def set_output(self, value: Any) -> None:
         self.output = value
+
+    def set_attribute(self, key: str, value: Any) -> None:
+        """Add an attribute, recorded when the span ends (metadata-only capture keeps allow-listed keys only).
+
+        The caller's attributes dict is copied first, so a dict reused across spans is never changed.
+        """
+        if not self._own_attributes:
+            self.attributes = dict(self.attributes)
+            self._own_attributes = True
+        self.attributes[key] = value
 
 
 class Bench:
@@ -161,6 +174,7 @@ class Bench:
         self._max, self._timeout, self._redactor, self._on_error = max_queue_size, timeout, redact, on_error
         self._transport = transport or self._http
         self._context: contextvars.ContextVar = contextvars.ContextVar("bench_span", default=None)
+        self._current: contextvars.ContextVar = contextvars.ContextVar("bench_current_span", default=None)
         self._evaluation: contextvars.ContextVar = contextvars.ContextVar("bench_evaluation", default=None)
         self._lock, self._flush_lock = threading.Lock(), threading.Lock()
         self._queue: list[dict] = []
@@ -190,13 +204,21 @@ class Bench:
         span_id, started, duration_start = secrets.token_hex(8), _now(), time.monotonic()
         token = self._context.set((trace_id, span_id, sampled))
         span, status = Span(name, kind, input, attributes, model, component_id), "error"
+        span.trace_id, span.span_id = trace_id, span_id
+        current = self._current.set(span)
         try:
             yield span
             status = "ok"
         finally:
+            self._current.reset(current)
             self._context.reset(token)
             if sampled:
                 self._record(span, trace_id, span_id, parent[1] if parent else None, started, status, evaluation, (time.monotonic() - duration_start) * 1000)
+
+    def current_span(self) -> Span | None:
+        """The span of the innermost running trace(), or None outside one."""
+        context, span = self._context.get(), self._current.get()
+        return span if context is not None and span is not None and span.span_id == context[1] else None
 
     def _record(self, span: Span, trace_id: str, span_id: str, parent: str | None, started: str, status: str, evaluation=None, duration_ms: float = 0) -> None:
         row = None

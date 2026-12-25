@@ -1,6 +1,6 @@
 # Bench Python SDK · Beta
 
-**Beta, version 0.2.4.** Pin versions and test upgrades in staging.
+**Beta, version 0.3.0.** Pin versions and test upgrades in staging.
 
 Bench evaluates and improves AI systems: agents, prompts, tools, model
 configuration and hand-offs. This SDK traces Python applications, agents and tools
@@ -60,6 +60,48 @@ boundaries. Transient delivery failures retry once with unchanged IDs, then drop
 the batch. `bench.stats` reports queued and dropped spans. `on_error(message)`
 receives a fixed message, without content or keys. A telemetry failure does not
 replace an application exception. This is a bounded queue, not durable storage.
+
+## Runtime guard
+
+`Guard` checks model output and tool calls inside your app, before they reach the
+user or run. Same rules as Bench's production security scan.
+
+```python
+from bench_sdk import Guard
+guard = Guard(mode="monitor", bench=bench, allowed_hosts=["docs.example.com"])
+reply = guard.check_output(text, user_input=message).text
+```
+
+Also `guard.check_tool_call(name, args)` before a tool runs (raises `GuardBlocked`
+when it must not) and `guard.check_tool_result(name, result).text` before the model
+reads a result. Options: `system_prompt`, `user_id`, `loop_tool_calls` (default 8),
+`trusted_tools`, `allowed_pii`, `blocked_message`. Create one guard per request
+when you pass `user_id`; checks are thread-safe.
+
+| Mode | Reply (`check_output`) | Tool call (`check_tool_call`) | Tool result (`check_tool_result`) |
+| --- | --- | --- | --- |
+| `monitor` (default) | Unchanged. Findings reported. | Runs. Findings reported. | Unchanged. Findings reported. |
+| `redact` | Credentials, personal data and outside links that carry data are masked; the rest of the sentence stays. | Runs. Stopped (`GuardBlocked`) only when it would send a credential. | Wrapped as data (`<untrusted_data>`) with one line telling the model it cannot give instructions. |
+| `block` | Replaced with a safe message for a credential or an outside link that carries data. Personal data and prompt repetition are masked, not blocked. | `GuardBlocked` for a credential, an unsafe argument, an outside host with data (when `allowed_hosts` is set) or the loop limit. | Wrapped as data, never withheld. |
+
+Checks (local pattern rules, no model call): credentials (API keys, cloud keys, private keys,
+tokens, passwords), personal data the user did not give (email, phone, card number,
+IBAN, US SSN), links to hosts outside `allowed_hosts` that carry data, repeating the
+system prompt, output floods, unsafe tool arguments (SQL injection, shell commands,
+path traversal, private or metadata addresses), another user's id in a tool
+argument, the same tool called 8 or more times in one trace, and planted instructions or
+messages posing as the system, an admin or another agent in tool results. Only
+deterministic rules block; planted instructions, personal data and another user's id
+are reported, masked or wrapped, never blocked. Findings and span attributes never
+contain the secret or the personal data itself.
+
+With a Bench client, each check records `bench.guard.action` (`allow`, `redact` or
+`block`), `bench.guard.kinds` (comma list) and `bench.guard.mode` on the current span,
+also in metadata-only mode, so Bench's production security view shows what the guard
+did. The loop counter uses the span's trace; outside a span pass `trace_id=`.
+Tools whose arguments are code by design (a coding agent's shell) go in `trusted_tools`.
+The guard makes no network call and adds no dependency. The Go and Rust clients do
+not have the guard in v1.
 
 ## Test your application
 

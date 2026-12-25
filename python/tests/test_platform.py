@@ -48,6 +48,23 @@ class PlatformTests(unittest.TestCase):
         self.assertIn(b'{"input":"q"}', body)
         self.client.call('get_scan', path={'owner':'test', 'repo':'repo'}, query={'branch':'feature/a&b'})
         self.assertIn('branch=feature%2Fa%26b', self.calls[-1][1])
+    def test_fix_inbox_notification_and_alert_operations(self):
+        added = ['preview_baseline', 'get_run_fixes', 'replan_run_fixes', 'open_run_fix_pr', 'get_inbox', 'dismiss_inbox_item', 'get_notification_settings', 'set_notification_settings', 'test_notifications', 'get_system_memory', 'open_fix_pr', 'list_system_fixes', 'get_automation_level', 'set_automation_level', 'get_production_trends', 'list_production_alerts', 'acknowledge_production_alert']
+        ids = {op['id'] for op in self.client.operations()['operations']}
+        self.assertEqual([op for op in added if op not in ids], [])
+        self.client.call('acknowledge_production_alert', path={'id': 7, 'alertID': 'alert-3'})
+        self.client.call('get_production_trends', path={'id': 7}, query={'window': 30, 'previous_window': 60})
+        self.client.call('set_automation_level', path={'id': 7}, body={'level': 'report'})
+        self.client.call('dismiss_inbox_item', body={'key': 'fixes:123'})
+        self.assertEqual([(m, u, b) for m, u, _, b in self.calls], [
+            ('POST', '/api/ai-systems/7/production-alerts/alert-3/acknowledge', b''),
+            ('GET', '/api/ai-systems/7/production-trends?window=30&previous_window=60', b''),
+            ('PUT', '/api/ai-systems/7/automation', b'{"level": "report"}'),
+            ('POST', '/api/inbox/dismiss', b'{"key": "fixes:123"}'),
+        ])
+        with self.assertRaises(ValueError):
+            self.client.call('acknowledge_production_alert', path={'id': 7})
+        self.assertEqual(len(self.calls), 4)
     def test_structured_error_no_retry(self):
         self.status, self.response = 403, b'{"error":{"code":"upgrade_required","message":"Growth required","reference":"BENCH-TEST","pricing_url":"https://stg.usebench.ai/plans","upgrade_url":"https://stg.usebench.ai/plans","payment_confirmation_required":true}}'
         with self.assertRaises(PlatformError) as caught:

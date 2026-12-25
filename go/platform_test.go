@@ -54,6 +54,55 @@ func TestPlatformCatalogRouting(t *testing.T) {
 		t.Fatal("credential renewal or catalog incomplete", count, resolutions)
 	}
 }
+func TestPlatformFixInboxNotificationAndAlertOperations(t *testing.T) {
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen = append(seen, r.Method+" "+r.URL.RequestURI()+" "+string(body))
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	p, err := NewPlatform(PlatformOptions{Endpoint: server.URL, Credential: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"preview_baseline", "get_run_fixes", "replan_run_fixes", "open_run_fix_pr", "get_inbox", "dismiss_inbox_item", "get_notification_settings", "set_notification_settings", "test_notifications", "get_system_memory", "open_fix_pr", "list_system_fixes", "get_automation_level", "set_automation_level", "get_production_trends", "list_production_alerts", "acknowledge_production_alert"} {
+		if _, ok := p.operations[id]; !ok {
+			t.Error("missing operation", id)
+		}
+	}
+	ctx := context.Background()
+	calls := []struct {
+		id    string
+		input PlatformRequest
+	}{
+		{"acknowledge_production_alert", PlatformRequest{Path: map[string]string{"id": "7", "alertID": "alert-3"}}},
+		{"get_production_trends", PlatformRequest{Path: map[string]string{"id": "7"}, Query: map[string][]string{"window": {"30"}, "previous_window": {"60"}}}},
+		{"set_automation_level", PlatformRequest{Path: map[string]string{"id": "7"}, Body: map[string]string{"level": "report"}}},
+		{"dismiss_inbox_item", PlatformRequest{Body: map[string]string{"key": "fixes:123"}}},
+	}
+	for _, call := range calls {
+		if _, err := p.Call(ctx, call.id, call.input); err != nil {
+			t.Fatal(call.id, err)
+		}
+	}
+	want := []string{
+		"POST /api/ai-systems/7/production-alerts/alert-3/acknowledge ",
+		"GET /api/ai-systems/7/production-trends?previous_window=60&window=30 ",
+		`PUT /api/ai-systems/7/automation {"level":"report"}`,
+		`POST /api/inbox/dismiss {"key":"fixes:123"}`,
+	}
+	if strings.Join(seen, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("routes:\n%s", strings.Join(seen, "\n"))
+	}
+	if _, err := p.Call(ctx, "acknowledge_production_alert", PlatformRequest{Path: map[string]string{"id": "7"}}); err == nil || !strings.Contains(err.Error(), "alertID") {
+		t.Fatal("missing alertID accepted", err)
+	}
+	if len(seen) != len(want) {
+		t.Fatal("request sent without alertID")
+	}
+}
 func TestPlatformMultipartAndErrors(t *testing.T) {
 	calls := 0
 	status := 200

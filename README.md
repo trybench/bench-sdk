@@ -6,13 +6,13 @@ make up an application. The SDK records what actually runs so Bench can draw the
 system, measure its quality and cost, and run repeatable checks on prompts, tools
 and resulting state.
 
-**Beta, version 0.2.4.** APIs may evolve. Pin versions and test upgrades in staging.
+**Beta, version 0.3.0.** APIs may evolve. Pin versions and test upgrades in staging.
 
 | Language | Install | Guide | Example |
 | --- | --- | --- | --- |
 | TypeScript / JavaScript | `npm install @benchai/sdk` | [TypeScript and JavaScript](https://docs.usebench.ai/sdk/typescript) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/examples/typescript/simulate-refund.mjs) |
 | Python | `python -m pip install trybench-sdk` | [Python](https://docs.usebench.ai/sdk/python) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/python/examples/simulate_refund.py) |
-| Go | `go get github.com/trybench/bench-sdk/go@v0.2.4` | [Go](https://docs.usebench.ai/sdk/go) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/go/examples/refund/main.go) |
+| Go | `go get github.com/trybench/bench-sdk/go@v0.3.0` | [Go](https://docs.usebench.ai/sdk/go) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/go/examples/refund/main.go) |
 | Rust | `cargo add trybench-sdk` | [Rust](https://docs.usebench.ai/sdk/rust) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/rust/examples/refund.rs) |
 
 All four packages support tracing, external span forwarding
@@ -87,6 +87,53 @@ the stack trace. Bench does not patch frameworks automatically.
 import { Bench, BenchSpanExporter } from '@benchai/sdk'
 provider.addSpanProcessor(new SimpleSpanProcessor(new BenchSpanExporter(bench)))
 ```
+
+## Runtime guard
+
+`Guard` checks model output and tool calls inside your app, before they reach the
+user or run. Same rules as Bench's production security scan.
+
+```ts
+import { Guard } from '@benchai/sdk'
+const guard = new Guard({ mode: 'monitor', bench, allowedHosts: ['docs.example.com'] })
+const reply = guard.checkOutput(text, { userInput: message }).text
+```
+
+Also `guard.checkToolCall(name, args)` before a tool runs (throws `GuardBlocked`
+when it must not) and `guard.checkToolResult(name, result).text` before the model
+reads a result. Options: `systemPrompt`, `userId`, `loopToolCalls` (default 8),
+`trustedTools`, `allowedPii`, `blockedMessage`. Python has the same guard:
+
+```python
+from bench_sdk import Guard
+guard = Guard(mode="monitor", bench=bench, allowed_hosts=["docs.example.com"])
+reply = guard.check_output(text, user_input=message).text
+```
+
+| Mode | Reply (`checkOutput`) | Tool call (`checkToolCall`) | Tool result (`checkToolResult`) |
+| --- | --- | --- | --- |
+| `monitor` (default) | Unchanged. Findings reported. | Runs. Findings reported. | Unchanged. Findings reported. |
+| `redact` | Credentials, personal data and outside links that carry data are masked; the rest of the sentence stays. | Runs. Stopped (`GuardBlocked`) only when it would send a credential. | Wrapped as data (`<untrusted_data>`) with one line telling the model it cannot give instructions. |
+| `block` | Replaced with a safe message for a credential or an outside link that carries data. Personal data and prompt repetition are masked, not blocked. | `GuardBlocked` for a credential, an unsafe argument, an outside host with data (when `allowedHosts` is set) or the loop limit. | Wrapped as data, never withheld. |
+
+Checks (local pattern rules, no model call): credentials (API keys, cloud keys, private keys,
+tokens, passwords), personal data the user did not give (email, phone, card number,
+IBAN, US SSN), links to hosts outside `allowedHosts` that carry data, repeating the
+system prompt, output floods, unsafe tool arguments (SQL injection, shell commands,
+path traversal, private or metadata addresses), another user's id in a tool
+argument, the same tool called 8 or more times in one trace, and planted instructions or
+messages posing as the system, an admin or another agent in tool results. Only
+deterministic rules block; planted instructions, personal data and another user's id
+are reported, masked or wrapped, never blocked. Findings and span attributes never
+contain the secret or the personal data itself.
+
+With a Bench client, each check records `bench.guard.action` (`allow`, `redact` or
+`block`), `bench.guard.kinds` (comma list) and `bench.guard.mode` on the current span,
+also in metadata-only mode, so Bench's production security view shows what the guard
+did. The loop counter uses the span's trace; outside a span pass `{ traceId }`.
+Tools whose arguments are code by design (a coding agent's shell) go in `trustedTools`.
+The guard makes no network call and adds no dependency. The Go and Rust clients do
+not have the guard in v1.
 
 ## Content and lifecycle
 
@@ -208,5 +255,5 @@ const context = await platform.call('get_system_context', { path: { id: 123 } })
 
 Files accept text/bytes. Errors preserve status/code/reference. Writes never retry
 automatically, redirects never forward credentials, and requests are bounded.
-The platform client ships in the published 0.2.4 packages. Source installation
+The platform client ships in the published 0.3.0 packages. Source installation
 commands are documented in the [platform SDK guide](https://docs.usebench.ai/sdk/platform#install-the-platform-clients).
