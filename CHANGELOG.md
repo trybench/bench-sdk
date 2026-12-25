@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Runtime guard (Python and TypeScript): an image address that packs `name=value` pairs into one encoded parameter (`?d=order%3D1001%26name%3DSam`) is now reported as `data_exfiltration_link`, and removed in `redact` and `block` mode. Bench's production scan already caught it. Ordinary resized images and badges are not affected.
+
 ## 0.3.0 (beta)
 
 - Runtime guard (Python and TypeScript): `Guard` checks model output (`check_output` / `checkOutput`), tool calls (`check_tool_call` / `checkToolCall`) and tool results (`check_tool_result` / `checkToolResult`) inside the application, in `monitor` (default), `redact` or `block` mode. It finds credentials, personal data the user did not give, links that send data to hosts outside `allowed_hosts`, system prompt repetition, output floods, unsafe tool arguments, another user's id, tool-call loops per trace, and planted instructions or peer-agent impersonation in tool results. Only deterministic rules block (`GuardBlocked` for tool calls); heuristic findings are reported, masked or wrapped as data. Pure: no network call, no new dependency. Its detectors pass the same parity fixtures as Bench's production security scan. Not in the Go and Rust clients yet.
