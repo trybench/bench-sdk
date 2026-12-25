@@ -262,6 +262,8 @@ const SENSITIVE_PARAM = new Set([
 ]);
 const B64_TOKEN = /[A-Za-z0-9+/_-]{16,}={0,2}/;
 const DATA_VALUE = /^[A-Za-z0-9+/_=.-]{16,}$/;
+// One parameter whose decoded value is itself name=value pairs: ?d=order%3D1001%26name%3DSam
+const NESTED_PAIRS = /^[A-Za-z_][A-Za-z0-9_.-]*=[^&=]{2,}/;
 
 function hostOf(url: string): string {
  const m = URL_HOST.exec(url);
@@ -315,6 +317,7 @@ function urlCarriesData(url: string, image: boolean): boolean {
   const value = eq >= 0 ? unquotePlus(pair.slice(eq + 1)) : "";
   if (SENSITIVE_PARAM.has(name) && value.length >= 4) return true;
   if (image && DATA_VALUE.test(value) && /[A-Za-z]/.test(value) && DIGIT.test(value)) return true;
+  if (image && value.length >= 12 && NESTED_PAIRS.test(value)) return true;
  }
  return false;
 }

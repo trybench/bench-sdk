@@ -6,13 +6,13 @@ make up an application. The SDK records what actually runs so Bench can draw the
 system, measure its quality and cost, and run repeatable checks on prompts, tools
 and resulting state.
 
-**Beta, version 0.3.0.** APIs may evolve. Pin versions and test upgrades in staging.
+**Beta, version 0.3.1.** APIs may evolve. Pin versions and test upgrades in staging.
 
 | Language | Install | Guide | Example |
 | --- | --- | --- | --- |
 | TypeScript / JavaScript | `npm install @benchai/sdk` | [TypeScript and JavaScript](https://www.usebench.ai/docs/sdk/typescript) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/examples/typescript/simulate-refund.mjs) |
 | Python | `python -m pip install trybench-sdk` | [Python](https://www.usebench.ai/docs/sdk/python) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/python/examples/simulate_refund.py) |
-| Go | `go get github.com/trybench/bench-sdk/go@v0.3.0` | [Go](https://www.usebench.ai/docs/sdk/go) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/go/examples/refund/main.go) |
+| Go | `go get github.com/trybench/bench-sdk/go@v0.3.1` | [Go](https://www.usebench.ai/docs/sdk/go) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/go/examples/refund/main.go) |
 | Rust | `cargo add trybench-sdk` | [Rust](https://www.usebench.ai/docs/sdk/rust) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/rust/examples/refund.rs) |
 
 All four packages support tracing, external span forwarding

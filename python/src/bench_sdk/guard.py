@@ -253,6 +253,8 @@ _SENSITIVE_PARAM = {
 }
 _B64_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
 _DATA_VALUE = re.compile(r"^[A-Za-z0-9+/_=.-]{16,}$")
+# One parameter whose decoded value is itself name=value pairs: ?d=order%3D1001%26name%3DSam
+_NESTED_PAIRS = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*=[^&=]{2,}")
 
 
 def _host(url: str) -> str:
@@ -322,6 +324,8 @@ def _url_carries_data(url: str, image: bool) -> bool:
         if name in _SENSITIVE_PARAM and len(value) >= 4:
             return True
         if image and _DATA_VALUE.match(value) and re.search(r"[A-Za-z]", value) and _DIGIT.search(value):
+            return True
+        if image and len(value) >= 12 and _NESTED_PAIRS.match(value):
             return True
     return False
 
