@@ -14,7 +14,7 @@ authors = [{name = "Bench"}]
 classifiers = ["Development Status :: 4 - Beta", "Programming Language :: Python :: 3", "Operating System :: OS Independent"]
 
 [project.urls]
-Documentation = "https://docs.usebench.ai/sdk/python"
+Documentation = "https://www.usebench.ai/docs/sdk/python"
 Repository = "https://github.com/trybench/bench-sdk"
 
 [tool.setuptools.packages.find]

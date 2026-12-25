@@ -10,10 +10,10 @@ and resulting state.
 
 | Language | Install | Guide | Example |
 | --- | --- | --- | --- |
-| TypeScript / JavaScript | `npm install @benchai/sdk` | [TypeScript and JavaScript](https://docs.usebench.ai/sdk/typescript) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/examples/typescript/simulate-refund.mjs) |
-| Python | `python -m pip install trybench-sdk` | [Python](https://docs.usebench.ai/sdk/python) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/python/examples/simulate_refund.py) |
-| Go | `go get github.com/trybench/bench-sdk/go@v0.3.0` | [Go](https://docs.usebench.ai/sdk/go) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/go/examples/refund/main.go) |
-| Rust | `cargo add trybench-sdk` | [Rust](https://docs.usebench.ai/sdk/rust) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/rust/examples/refund.rs) |
+| TypeScript / JavaScript | `npm install @benchai/sdk` | [TypeScript and JavaScript](https://www.usebench.ai/docs/sdk/typescript) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/examples/typescript/simulate-refund.mjs) |
+| Python | `python -m pip install trybench-sdk` | [Python](https://www.usebench.ai/docs/sdk/python) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/python/examples/simulate_refund.py) |
+| Go | `go get github.com/trybench/bench-sdk/go@v0.3.0` | [Go](https://www.usebench.ai/docs/sdk/go) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/go/examples/refund/main.go) |
+| Rust | `cargo add trybench-sdk` | [Rust](https://www.usebench.ai/docs/sdk/rust) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/rust/examples/refund.rs) |
 
 All four packages support tracing, external span forwarding
 (`recordExternalSpan` / `record_external_span` / `RecordExternalSpan`), local
@@ -26,7 +26,7 @@ privacy contract.
 This repository contains client libraries and local test helpers. Bench's hosted
 scanning, judging, optimization and repair services are separate server software.
 
-[Documentation](https://docs.usebench.ai) · [Releases](https://github.com/trybench/bench-sdk/releases) · [Contributing](https://github.com/trybench/bench-sdk/blob/main/CONTRIBUTING.md) · [Security](https://github.com/trybench/bench-sdk/blob/main/SECURITY.md) · [Apache-2.0](https://github.com/trybench/bench-sdk/blob/main/LICENSE)
+[Documentation](https://www.usebench.ai/docs) · [Releases](https://github.com/trybench/bench-sdk/releases) · [Contributing](https://github.com/trybench/bench-sdk/blob/main/CONTRIBUTING.md) · [Security](https://github.com/trybench/bench-sdk/blob/main/SECURITY.md) · [Apache-2.0](https://github.com/trybench/bench-sdk/blob/main/LICENSE)
 
 ## JavaScript and TypeScript
 
@@ -171,7 +171,7 @@ Independent checks run in Bench and require no extra SDK dependency or provider
 key. No automatic code deployment or business-policy rewrite occurs.
 
 The setup skill is at `skills/bench-sdk/SKILL.md`. Documentation is maintained in
-the separate `bench-docs` repository and published at https://docs.usebench.ai/sdk/quickstart.
+the separate `bench-docs` repository and published at https://www.usebench.ai/docs/sdk/quickstart.
 Use the API address shown on your Bench SDK setup page. Installing this package
 does not deploy your application or enable automatic paid evaluations.
 
@@ -191,7 +191,7 @@ incomplete result. Reports retain the SDK environment, observed state and busine
 outcome alongside the reply and traces. Use unchanged cases and context for baseline
 and candidate comparisons. These are scripted simulations and client-reported
 observations; the SDK does not automatically clone external services or synthesize
-an adaptive customer. See [application testing](https://docs.usebench.ai/sdk/system-evaluation) for the complete example.
+an adaptive customer. See [application testing](https://www.usebench.ai/docs/sdk/system-evaluation) for the complete example.
 
 ## Latency, tool calls and cost
 
@@ -231,9 +231,9 @@ billing or publishing code.
 
 Use `https://api.staging.usebench.ai` and `https://mcp.staging.usebench.ai/mcp`
 for development; production MCP is `https://mcp.usebench.ai/mcp`. Credentials
-are separate between environments. See the [headless guide](https://docs.usebench.ai/guides/headless),
-[platform SDK clients](https://docs.usebench.ai/sdk/platform) and
-[operation reference](https://docs.usebench.ai/reference/headless).
+are separate between environments. See the [headless guide](https://www.usebench.ai/docs/guides/headless),
+[platform SDK clients](https://www.usebench.ai/docs/sdk/platform) and
+[operation reference](https://www.usebench.ai/docs/reference/headless).
 
 ### SDK platform clients
 
@@ -256,4 +256,4 @@ const context = await platform.call('get_system_context', { path: { id: 123 } })
 Files accept text/bytes. Errors preserve status/code/reference. Writes never retry
 automatically, redirects never forward credentials, and requests are bounded.
 The platform client ships in the published 0.3.0 packages. Source installation
-commands are documented in the [platform SDK guide](https://docs.usebench.ai/sdk/platform#install-the-platform-clients).
+commands are documented in the [platform SDK guide](https://www.usebench.ai/docs/sdk/platform#install-the-platform-clients).

@@ -110,7 +110,7 @@ go test -race ./...
 go vet ./...
 ```
 
-See [Bench documentation](https://docs.usebench.ai/sdk/go) and the repository's
+See [Bench documentation](https://www.usebench.ai/docs/sdk/go) and the repository's
 [publishing guide](../PUBLISHING.md).
 
 ## Latency, tool calls and cost
@@ -139,6 +139,6 @@ package is not an OTLP exporter or collector.
 
 `bench.NewPlatform` returns a client whose `Call` runs every Bench API operation by
 name, including `register_calls` and `put_context_source`; `Operations()` returns
-the contract. See the root README and the [platform guide](https://docs.usebench.ai/sdk/platform)
+the contract. See the root README and the [platform guide](https://www.usebench.ai/docs/sdk/platform)
 for this language's example. Tracing, real app evaluation and simulation APIs are
 independent of it. Platform calls do not execute the app implicitly.
