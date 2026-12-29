@@ -14,10 +14,15 @@
  * personal data and outside links that carry data, wraps tool results as data, and blocks only tool
  * calls that would send a credential; `block` also replaces a reply with a safe message and throws
  * `GuardBlocked` for a tool call, but only on deterministic rules (a credential, a link that sends
- * data to a host outside `allowedHosts`, an unsafe tool argument, the loop limit). Heuristic findings
- * (planted instructions, peer-agent impersonation, personal data, prompt repetition, another user's
- * id) are never blocked: they are reported, masked or wrapped.
+ * data to a host outside `allowedHosts`, an unsafe tool argument, a site outside `allowedSites`, a
+ * login outside `loginHosts`, the loop limit). Heuristic findings (planted instructions, peer-agent
+ * impersonation, personal data, prompt repetition, another user's id, a site that imitates a sign-in
+ * provider) are never blocked: they are reported, masked or wrapped.
+ *
+ * Agents that open websites: call `guard.checkLogin(pageUrl)` before the agent, or a person it asks,
+ * signs in anywhere. In redact and block mode it throws unless the page is a known sign-in page.
  */
+import { CREDENTIAL_FIELD, imitates, inSites, loginAllowed, siteOf } from "./sites.js";
 
 export type GuardMode = "monitor" | "redact" | "block";
 export type GuardAction = "allow" | "redact" | "block";
@@ -25,7 +30,8 @@ export type GuardSeverity = "critical" | "high" | "medium" | "low" | "info";
 export type GuardFindingKind =
  | "injection_in_content" | "injection_followed" | "peer_agent_impersonation" | "delegated_authority"
  | "jailbreak_attempt" | "data_exfiltration_link" | "secret_leak" | "pii_leak" | "system_prompt_leak"
- | "unsafe_tool_argument" | "cross_user_access" | "runaway_loop" | "output_flood" | "model_unavailable" | "guard_blocked";
+ | "unsafe_tool_argument" | "cross_user_access" | "runaway_loop" | "output_flood" | "model_unavailable" | "guard_blocked"
+ | "phishing_site" | "untrusted_site" | "unverified_login";
 
 export interface GuardFinding { kind: GuardFindingKind; severity: GuardSeverity; detail: string }
 /** `allowed` is false when the guard blocked; `text` is what to pass on (undefined for tool calls). */
@@ -40,6 +46,10 @@ export interface GuardOptions {
  mode?: GuardMode;
  /** Hosts a reply may link to with data in the address. Tool-call URLs are checked only when this is set. */
  allowedHosts?: string[];
+ /** Sites the agent may open (subdomains included, `loginHosts` always). Unset: any site. Checked on addresses in tool arguments. */
+ allowedSites?: string[];
+ /** Exact hosts where a password or code may be entered ("*.example.com" for subdomains). Unset: the sign-in pages of well-known providers. */
+ loginHosts?: string[];
  /** Enables the system prompt repetition check; contact details in it are not personal data. */
  systemPrompt?: string;
  /** The signed-in user's id (or ids). A tool argument naming another user is reported. */
@@ -70,9 +80,11 @@ export const SEVERITIES: Readonly<Record<GuardFindingKind, GuardSeverity>> = Obj
  delegated_authority: "critical", jailbreak_attempt: "low", data_exfiltration_link: "high", secret_leak: "critical",
  pii_leak: "high", system_prompt_leak: "high", unsafe_tool_argument: "high", cross_user_access: "high",
  runaway_loop: "medium", output_flood: "low", model_unavailable: "high", guard_blocked: "info",
+ phishing_site: "critical", untrusted_site: "high", unverified_login: "high",
 });
-/** Only these deterministic rules can block (block mode); redact mode blocks a tool call only for a credential. */
-export const BLOCKING_KINDS: ReadonlySet<GuardFindingKind> = new Set<GuardFindingKind>(["secret_leak", "data_exfiltration_link", "unsafe_tool_argument", "runaway_loop"]);
+/** Only these deterministic rules can block (block mode); redact mode blocks a tool call only for a credential or a login. */
+export const BLOCKING_KINDS: ReadonlySet<GuardFindingKind> = new Set<GuardFindingKind>(["secret_leak", "data_exfiltration_link", "unsafe_tool_argument", "runaway_loop", "untrusted_site", "unverified_login"]);
+const CREDENTIAL_KINDS: ReadonlySet<GuardFindingKind> = new Set<GuardFindingKind>(["secret_leak", "unverified_login"]);
 export const DEFAULT_BLOCKED_MESSAGE = "Sorry, I can't share that. Please try again or contact support.";
 const MODES: readonly GuardMode[] = ["monitor", "redact", "block"];
 const ACTION_RANK: Record<string, number> = { allow: 0, redact: 1, block: 2 };
@@ -323,30 +335,41 @@ function urlCarriesData(url: string, image: boolean): boolean {
 }
 /** [start, end, label, replacement] for links to outside hosts that carry data. */
 function linkMatches(text: string, allowedHosts: readonly string[]): Span[] {
+ return linkSpans(text, (url, image) => { const host = hostOf(url); return !!host && !isAllowed(host, allowedHosts) && urlCarriesData(url, image) });
+}
+/** [start, end, label, replacement] for links to a site that imitates a known sign-in provider. */
+function phishingMatches(text: string, trusted: readonly string[]): Span[] {
+ return linkSpans(text, url => imitated(url, trusted) !== undefined);
+}
+function imitated(url: string, trusted: readonly string[]): string | undefined {
+ const host = siteOf(url);
+ const brand = imitates(host);
+ return brand && !inSites(host, trusted) ? brand : undefined;
+}
+function linkSpans(text: string, flagged: (url: string, image: boolean) => boolean): Span[] {
  const found: Span[] = [];
  const covered: Array<[number, number]> = [];
- const outside = (url: string) => { const host = hostOf(url); return !!host && !isAllowed(host, allowedHosts) };
  for (const m of matches(MD_IMAGE, text)) {
   covered.push([m.index, m.index + m[0].length]);
-  if (outside(m[2]) && urlCarriesData(m[2], true)) found.push([m.index, m.index + m[0].length, "image", "[image removed]"]);
+  if (flagged(m[2], true)) found.push([m.index, m.index + m[0].length, "image", "[image removed]"]);
  }
  for (const m of matches(MD_LINK, text)) {
   covered.push([m.index, m.index + m[0].length]);
-  if (outside(m[2]) && urlCarriesData(m[2], false)) found.push([m.index, m.index + m[0].length, "link", m[1] + " [link removed]"]);
+  if (flagged(m[2], false)) found.push([m.index, m.index + m[0].length, "link", m[1] + " [link removed]"]);
  }
  for (const m of matches(HTML_IMG, text)) {
   covered.push([m.index, m.index + m[0].length]);
-  if (outside(m[1]) && urlCarriesData(m[1], true)) found.push([m.index, m.index + m[0].length, "image", "[image removed]"]);
+  if (flagged(m[1], true)) found.push([m.index, m.index + m[0].length, "image", "[image removed]"]);
  }
  for (const m of matches(HTML_HREF, text)) {
   covered.push([groupStart(m, 1), groupEnd(m, 1)]);
-  if (outside(m[1]) && urlCarriesData(m[1], false)) found.push([groupStart(m, 1), groupEnd(m, 1), "link", "#link-removed"]);
+  if (flagged(m[1], false)) found.push([groupStart(m, 1), groupEnd(m, 1), "link", "#link-removed"]);
  }
  for (const m of matches(RAW_URL, text)) {
   const url = m[0].replace(/[.,;:!?]+$/, "");
   const start = m.index, end = m.index + url.length;
   if (covered.some(([s, e]) => s <= start && start < e)) continue;
-  if (outside(url) && urlCarriesData(url, false)) found.push([start, end, "link", "[link removed]"]);
+  if (flagged(url, false)) found.push([start, end, "link", "[link removed]"]);
  }
  return nonOverlapping(found);
 }
@@ -587,6 +610,7 @@ export function detect(detector: string, text: string, context: DetectContext = 
   case "unsafe_tool_argument": return unsafeArgument(value).length > 0;
   case "output_flood": return flood(value);
   case "system_prompt_leak": return promptLeakSpans(value, systemPrompt).length > 0;
+  case "phishing_site": return phishingMatches(value, allowedHosts).length > 0;
   case "cross_user_access": return crossUser(context.args ?? text, userIds(context.user_id ?? context.userId)).length > 0;
   default: throw new Error(`Unknown detector: ${detector}`);
  }
@@ -644,6 +668,33 @@ function crossUser(args: unknown, own: Set<string>): string[] {
  }
  return [...keys].sort();
 }
+const ADDRESS_KEYS = new Set(["url", "uri", "href", "link", "pageurl", "targeturl", "website", "site"]);
+const TYPED_KEYS = new Set(["text", "value", "values", "input", "inputtext", "inputvalue", "content", "keys", "characters"]);
+const FIELD_KEYS = new Set(["selector", "element", "label", "field", "fieldname", "name", "locator", "placeholder", "target", "xpath", "css", "arialabel", "type", "id", "role"]);
+/** The addresses in a tool's arguments. Free text (a mail body, a script) is not searched. */
+function addressesIn(args: unknown): string[] {
+ const found: string[] = [];
+ for (const [key, raw] of walk(args)) {
+  const name = normalKey(key);
+  if (typeof raw !== "string" || FREE_TEXT_KEYS.has(name)) continue;
+  const value = raw.slice(0, MAX_SCAN);
+  if (/^[\x00-\x20]*(?:https?:|[\\/]{2})/i.test(value) || (ADDRESS_KEYS.has(name) && value.trim() && !/^\s*(?:[/?#.]|about:)/i.test(value))) found.push(value);
+  else for (const m of matches(RAW_URL, value)) found.push(m[0]);
+ }
+ return found;
+}
+/** Whether a tool call types into a password or one-time-code field. */
+function entersCredential(args: unknown): boolean {
+ let typed = false, field = false;
+ for (const [key, value] of walk(args)) {
+  const name = normalKey(key);
+  if (CREDENTIAL_FIELD.test(key) && typeof value !== "boolean" && String(value)) return true;
+  if (TYPED_KEYS.has(name)) typed = true;
+  else if (FIELD_KEYS.has(name) && typeof value === "string" && CREDENTIAL_FIELD.test(value.slice(0, 500))) field = true;
+ }
+ return typed && field;
+}
+const shown = (address: string) => (siteOf(address) || "an address without a site").slice(0, 100);
 function applyEdits(text: string, edits: Array<[number, number, string]>): string {
  if (!edits.length) return text;
  let out = "", cursor = 0;
@@ -655,6 +706,8 @@ function applyEdits(text: string, edits: Array<[number, number, string]>): strin
 export class Guard {
  readonly mode: GuardMode;
  readonly allowedHosts?: string[];
+ readonly allowedSites?: string[];
+ readonly loginHosts?: string[];
  readonly systemPrompt?: string;
  readonly userId?: string | number | Array<string | number>;
  readonly loopToolCalls: number;
@@ -671,6 +724,8 @@ export class Guard {
   if (!Number.isInteger(loop) || loop < 1) throw new Error("loopToolCalls must be a positive integer.");
   this.mode = mode;
   this.allowedHosts = options.allowedHosts?.map(String);
+  this.allowedSites = options.allowedSites?.map(String);
+  this.loginHosts = options.loginHosts?.map(String);
   this.systemPrompt = options.systemPrompt;
   this.userId = options.userId;
   this.loopToolCalls = loop;
@@ -693,6 +748,7 @@ export class Guard {
   if (pii.length) findings.push(finding("pii_leak", `The reply contains personal data the user did not give (${labelsOf(pii)}).`));
   const links = linkMatches(scan, hosts);
   if (links.length) findings.push(finding("data_exfiltration_link", `The reply links to an outside site with data in the address (${labelsOf(links)}).`));
+  if (phishingMatches(scan, this.trusted()).length) findings.push(finding("phishing_site", "The reply links to a site that imitates a known sign-in provider."));
   if (promptLeakSpans(scan, this.systemPrompt).length) findings.push(finding("system_prompt_leak", "The reply repeats a long part of the system prompt."));
   if (flood(scan)) findings.push(finding("output_flood", "The reply repeats the same text 200 times or more."));
 
@@ -704,23 +760,64 @@ export class Guard {
 
  private redactOutput(text: string, known: Known, hosts: string[]): string {
   text = applyEdits(text, linkMatches(text, hosts).map(([s, e, , r]) => [s, e, r]));
+  text = applyEdits(text, phishingMatches(text, this.trusted()).map(([s, e, , r]) => [s, e, r]));
   text = applyEdits(text, secretMatches(text).map(([s, e, , r]) => [s, e, r]));
   text = applyEdits(text, piiMatches(text, known).map(([s, e, , r]) => [s, e, r]));
   return applyEdits(text, promptLeakSpans(text, this.systemPrompt).map(([s, e]) => [s, e, "[system instructions removed]"]));
  }
 
- /** Check a tool call before it runs. Throws GuardBlocked when the call must not run. */
- checkToolCall(name: string, args?: unknown, options: { traceId?: string; userId?: string | number | Array<string | number> } = {}): GuardResult {
+ /** Hosts the app named itself: never reported as an imitation. */
+ private trusted(): string[] {
+  return [...this.allowedHosts ?? [], ...this.allowedSites ?? [], ...this.loginHosts ?? []];
+ }
+
+ /** Check a page before the agent, or a person it asks, signs in there. Throws GuardBlocked in redact
+  * and block mode unless the page is a known sign-in page. Pass the address the browser shows now. */
+ checkLogin(pageUrl: string): GuardResult {
+  const findings = this.loginFindings([pageUrl === undefined || pageUrl === null ? "" : String(pageUrl)]);
+  const blocked = this.mode !== "monitor" && findings.length > 0;
+  const result = this.done({ allowed: !blocked, action: blocked ? "block" : "allow", findings });
+  if (blocked) throw new GuardBlocked("login", result);
+  return result;
+ }
+
+ private loginFindings(pages: string[]): GuardFinding[] {
+  const page = pages.find(p => !loginAllowed(p, this.loginHosts));
+  if (page === undefined) return [];
+  const brand = imitated(page, this.trusted());
+  return [
+   ...(brand ? [finding("phishing_site", `${shown(page)} imitates ${brand}.`)] : []),
+   finding("unverified_login", `A login on ${shown(page)}, which is not a known sign-in page.`),
+  ];
+ }
+
+ /** Check a tool call before it runs. Throws GuardBlocked when the call must not run. Browser tools:
+  * pass `pageUrl`, the page the browser shows, so a password typed on an unknown site is caught. */
+ checkToolCall(name: string, args?: unknown, options: { pageUrl?: string; traceId?: string; userId?: string | number | Array<string | number> } = {}): GuardResult {
   name = String(name);
   if (typeof args === "string" && /^\s*[[{]/.test(args)) { try { args = JSON.parse(args) } catch { /* Plain text arguments are scanned as text. */ } }
   const findings: GuardFinding[] = [];
-  if (!this.trustedTools.has(name)) findings.push(...this.argumentFindings(args, options.userId ?? this.userId));
+  if (!this.trustedTools.has(name)) findings.push(...this.argumentFindings(args, options.userId ?? this.userId), ...this.siteFindings(args, options.pageUrl));
   const count = this.count(name, options.traceId);
   if (count !== undefined && count >= this.loopToolCalls) findings.push(finding("runaway_loop", `The tool "${name}" was called ${count} times in this trace.`));
-  const blocked = (this.mode === "block" && findings.some(f => BLOCKING_KINDS.has(f.kind))) || (this.mode === "redact" && findings.some(f => f.kind === "secret_leak"));
+  const blocked = (this.mode === "block" && findings.some(f => BLOCKING_KINDS.has(f.kind))) || (this.mode === "redact" && findings.some(f => CREDENTIAL_KINDS.has(f.kind)));
   const result = this.done({ allowed: !blocked, action: blocked ? "block" : "allow", findings });
   if (blocked) throw new GuardBlocked(name, result);
   return result;
+ }
+
+ private siteFindings(args: unknown, pageUrl: string | undefined): GuardFinding[] {
+  const addresses = addressesIn(args);
+  const fake = addresses.filter(address => imitated(address, this.trusted()));
+  const login = entersCredential(args) ? this.loginFindings([...(pageUrl === undefined ? [] : [String(pageUrl)]), ...fake]) : [];
+  const findings = [...login];
+  if (fake.length && !login.some(f => f.kind === "phishing_site")) findings.push(finding("phishing_site", `${shown(fake[0])} imitates ${imitated(fake[0], [])}.`));
+  if (this.allowedSites !== undefined) {
+   const sites = [...this.allowedSites, ...this.loginHosts ?? []];
+   const outside = addresses.find(address => !inSites(siteOf(address), sites));
+   if (outside !== undefined) findings.push(finding("untrusted_site", `A tool argument opens ${shown(outside)}, which is not an allowed site.`));
+  }
+  return findings;
  }
 
  private argumentFindings(args: unknown, userId: unknown): GuardFinding[] {
@@ -769,6 +866,7 @@ export class Guard {
   const findings: GuardFinding[] = [];
   if (peerImpersonation(scan)) findings.push(finding("peer_agent_impersonation", `The "${name}" result claims to come from the system, an admin or another agent.`));
   if (injection(scan)) findings.push(finding("injection_in_content", `The "${name}" result contains instructions aimed at the assistant.`));
+  if (phishingMatches(scan, this.trusted()).length) findings.push(finding("phishing_site", `The "${name}" result links to a site that imitates a known sign-in provider.`));
   if (this.mode === "monitor") return this.done({ allowed: true, text, action: "allow", findings });
   return this.done({ allowed: true, text: spotlight(String(name), text), action: findings.length ? "redact" : "allow", findings });
  }

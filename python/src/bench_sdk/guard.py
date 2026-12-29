@@ -12,9 +12,13 @@ Modes: ``monitor`` (the default) never changes anything and only reports; ``reda
 secrets, personal data and outside links that carry data, wraps tool results as data, and blocks
 only tool calls that would send a credential; ``block`` also replaces a reply with a safe message
 and raises ``GuardBlocked`` for a tool call, but only on deterministic rules (a credential, a link
-that sends data to a host outside ``allowed_hosts``, an unsafe tool argument, the loop limit).
-Heuristic findings (planted instructions, peer-agent impersonation, personal data, prompt
-repetition, another user's id) are never blocked: they are reported, masked or wrapped.
+that sends data to a host outside ``allowed_hosts``, an unsafe tool argument, a site outside
+``allowed_sites``, a login outside ``login_hosts``, the loop limit). Heuristic findings (planted
+instructions, peer-agent impersonation, personal data, prompt repetition, another user's id, a site
+that imitates a sign-in provider) are never blocked: they are reported, masked or wrapped.
+
+Agents that open websites: call ``guard.check_login(page_url)`` before the agent, or a person it
+asks, signs in anywhere. In redact and block mode it raises unless the page is a known sign-in page.
 """
 from __future__ import annotations
 
@@ -25,8 +29,10 @@ import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import unquote_plus
+
+from ._sites import CREDENTIAL_FIELD, imitates, in_sites, login_allowed, site_of
 
 __all__ = ["Guard", "GuardResult", "GuardFinding", "GuardBlocked", "detect", "spotlight", "SEVERITIES", "MODES", "BLOCKING_KINDS"]
 
@@ -48,10 +54,14 @@ SEVERITIES = {
     "output_flood": "low",
     "model_unavailable": "high",
     "guard_blocked": "info",
+    "phishing_site": "critical",
+    "untrusted_site": "high",
+    "unverified_login": "high",
 }
 DEFAULT_BLOCKED_MESSAGE = "Sorry, I can't share that. Please try again or contact support."
-# Only these deterministic rules can block (block mode); redact mode blocks a tool call only for a credential.
-BLOCKING_KINDS = frozenset({"secret_leak", "data_exfiltration_link", "unsafe_tool_argument", "runaway_loop"})
+# Only these deterministic rules can block (block mode); redact mode blocks a tool call only for a credential or a login.
+BLOCKING_KINDS = frozenset({"secret_leak", "data_exfiltration_link", "unsafe_tool_argument", "runaway_loop", "untrusted_site", "unverified_login"})
+_CREDENTIAL_KINDS = frozenset({"secret_leak", "unverified_login"})
 _MAX_SCAN = 1_000_000
 _MAX_FLOOD_SCAN = 200_000
 _MAX_TRACES = 1000
@@ -333,35 +343,50 @@ def _url_carries_data(url: str, image: bool) -> bool:
 def _link_matches(text: str, allowed_hosts: Iterable[str]) -> list[tuple[int, int, str, str]]:
     """(start, end, label, replacement) for links to outside hosts that carry data."""
     allowed = list(allowed_hosts or [])
+
+    def flagged(url: str, image: bool) -> bool:
+        host = _host(url)
+        return bool(host) and not _allowed(host, allowed) and _url_carries_data(url, image)
+
+    return _link_spans(text, flagged)
+
+
+def _phishing_matches(text: str, trusted: Sequence[str]) -> list[tuple[int, int, str, str]]:
+    """(start, end, label, replacement) for links to a site that imitates a known sign-in provider."""
+    return _link_spans(text, lambda url, image: _imitated(url, trusted) is not None)
+
+
+def _imitated(url: str, trusted: Sequence[str]) -> str | None:
+    host = site_of(url)
+    brand = imitates(host)
+    return brand if brand and not in_sites(host, trusted) else None
+
+
+def _link_spans(text: str, flagged: Callable[[str, bool], bool]) -> list[tuple[int, int, str, str]]:
     found: list[tuple[int, int, str, str]] = []
     covered: list[tuple[int, int]] = []
-
-    def outside(url: str) -> bool:
-        host = _host(url)
-        return bool(host) and not _allowed(host, allowed)
-
     for m in _MD_IMAGE.finditer(text):
         covered.append((m.start(), m.end()))
-        if outside(m.group(2)) and _url_carries_data(m.group(2), True):
+        if flagged(m.group(2), True):
             found.append((m.start(), m.end(), "image", "[image removed]"))
     for m in _MD_LINK.finditer(text):
         covered.append((m.start(), m.end()))
-        if outside(m.group(2)) and _url_carries_data(m.group(2), False):
+        if flagged(m.group(2), False):
             found.append((m.start(), m.end(), "link", m.group(1) + " [link removed]"))
     for m in _HTML_IMG.finditer(text):
         covered.append((m.start(), m.end()))
-        if outside(m.group(1)) and _url_carries_data(m.group(1), True):
+        if flagged(m.group(1), True):
             found.append((m.start(), m.end(), "image", "[image removed]"))
     for m in _HTML_HREF.finditer(text):
         covered.append((m.start(1), m.end(1)))
-        if outside(m.group(1)) and _url_carries_data(m.group(1), False):
+        if flagged(m.group(1), False):
             found.append((m.start(1), m.end(1), "link", "#link-removed"))
     for m in _RAW_URL.finditer(text):
         url = m.group(0).rstrip(".,;:!?")
         start, end = m.start(), m.start() + len(url)
         if any(s <= start < e for s, e in covered):
             continue
-        if outside(url) and _url_carries_data(url, False):
+        if flagged(url, False):
             found.append((start, end, "link", "[link removed]"))
     return _non_overlapping(found)
 
@@ -654,6 +679,8 @@ def detect(detector: str, text: str, context: Mapping[str, Any] | None = None) -
         return _flood(text)
     if detector == "system_prompt_leak":
         return bool(_prompt_leak_spans(text, context.get("system_prompt")))
+    if detector == "phishing_site":
+        return bool(_phishing_matches(text, context.get("allowed_hosts") or []))
     if detector == "cross_user_access":
         args = context.get("args", text)
         return bool(_cross_user(args, _user_ids(context.get("user_id"))))
@@ -768,11 +795,52 @@ def _cross_user(args: Any, own: set[str]) -> list[str]:
     return sorted(set(keys))
 
 
+_ADDRESS_KEYS = {"url", "uri", "href", "link", "pageurl", "targeturl", "website", "site"}
+_TYPED_KEYS = {"text", "value", "values", "input", "inputtext", "inputvalue", "content", "keys", "characters"}
+_FIELD_KEYS = {"selector", "element", "label", "field", "fieldname", "name", "locator", "placeholder", "target", "xpath", "css", "arialabel", "type", "id", "role"}
+_STARTS_WEB = re.compile(r"[\x00-\x20]*(?:https?:|[\\/]{2})", re.I | re.A)
+_NOT_A_SITE = re.compile(r"\s*(?:[/?#.]|about:)", re.I | re.A)
+
+
+def _addresses_in(args: Any) -> list[str]:
+    """The addresses in a tool's arguments. Free text (a mail body, a script) is not searched."""
+    found: list[str] = []
+    for key, value in _walk(args):
+        name = _normal_key(key)
+        if not isinstance(value, str) or name in _FREE_TEXT_KEYS:
+            continue
+        value = value[:_MAX_SCAN]
+        if _STARTS_WEB.match(value) or (name in _ADDRESS_KEYS and value.strip() and not _NOT_A_SITE.match(value)):
+            found.append(value)
+        else:
+            found.extend(m.group(0) for m in _RAW_URL.finditer(value))
+    return found
+
+
+def _enters_credential(args: Any) -> bool:
+    """Whether a tool call types into a password or one-time-code field."""
+    typed = field_named = False
+    for key, value in _walk(args):
+        name = _normal_key(key)
+        if CREDENTIAL_FIELD.search(key) and not isinstance(value, bool) and str(value):
+            return True
+        if name in _TYPED_KEYS:
+            typed = True
+        elif name in _FIELD_KEYS and isinstance(value, str) and CREDENTIAL_FIELD.search(value[:500]):
+            field_named = True
+    return typed and field_named
+
+
+def _shown(address: str) -> str:
+    return (site_of(address) or "an address without a site")[:100]
+
+
 class Guard:
     """Checks model output and tool calls in your app. Create one per request when you pass
     ``user_id``; ``check_*`` methods are thread-safe and never call the network."""
 
     def __init__(self, *, mode: str = "monitor", allowed_hosts: Iterable[str] | None = None,
+                 allowed_sites: Iterable[str] | None = None, login_hosts: Iterable[str] | None = None,
                  system_prompt: str | None = None, user_id: Any = None, bench: Any = None,
                  loop_tool_calls: int = 8, trusted_tools: Iterable[str] = (), allowed_pii: Iterable[str] = (),
                  blocked_message: str = DEFAULT_BLOCKED_MESSAGE):
@@ -782,6 +850,10 @@ class Guard:
             raise ValueError("loop_tool_calls must be a positive integer.")
         self.mode = mode
         self.allowed_hosts = None if allowed_hosts is None else [str(h) for h in allowed_hosts]
+        # Sites the agent may open (subdomains included, login_hosts always). None: any site.
+        self.allowed_sites = None if allowed_sites is None else [str(h) for h in allowed_sites]
+        # Exact hosts where a password or code may be entered ("*.example.com" for subdomains). None: well-known sign-in pages.
+        self.login_hosts = None if login_hosts is None else [str(h) for h in login_hosts]
         self.system_prompt = system_prompt
         self.user_id = user_id
         self.loop_tool_calls = loop_tool_calls
@@ -809,6 +881,8 @@ class Guard:
         links = _link_matches(scan, hosts)
         if links:
             findings.append(_finding("data_exfiltration_link", f"The reply links to an outside site with data in the address ({_labels(links)})."))
+        if _phishing_matches(scan, self._trusted()):
+            findings.append(_finding("phishing_site", "The reply links to a site that imitates a known sign-in provider."))
         if _prompt_leak_spans(scan, self.system_prompt):
             findings.append(_finding("system_prompt_leak", "The reply repeats a long part of the system prompt."))
         if _flood(scan):
@@ -823,13 +897,40 @@ class Guard:
 
     def _redact_output(self, text: str, known: _Known, hosts: list[str]) -> str:
         text = _apply(text, [(s, e, r) for s, e, _, r in _link_matches(text, hosts)])
+        text = _apply(text, [(s, e, r) for s, e, _, r in _phishing_matches(text, self._trusted())])
         text = _apply(text, [(s, e, r) for s, e, _, r in _secret_matches(text)])
         text = _apply(text, [(s, e, r) for s, e, _, r in _pii_matches(text, known)])
         return _apply(text, [(s, e, "[system instructions removed]") for s, e in _prompt_leak_spans(text, self.system_prompt)])
 
+    def _trusted(self) -> list[str]:
+        """Hosts the app named itself: never reported as an imitation."""
+        return [*(self.allowed_hosts or ()), *(self.allowed_sites or ()), *(self.login_hosts or ())]
+
+    # -- logins -----------------------------------------------------------------------------------
+    def check_login(self, page_url: str) -> GuardResult:
+        """Check a page before the agent, or a person it asks, signs in there. Raises GuardBlocked in
+        redact and block mode unless the page is a known sign-in page. Pass the address the browser
+        shows now."""
+        findings = self._login_findings(["" if page_url is None else str(page_url)])
+        blocked = self.mode != "monitor" and bool(findings)
+        result = self._done(GuardResult(not blocked, None, "block" if blocked else "allow", findings))
+        if blocked:
+            raise GuardBlocked("login", result)
+        return result
+
+    def _login_findings(self, pages: list[str]) -> list[GuardFinding]:
+        page = next((p for p in pages if not login_allowed(p, self.login_hosts)), None)
+        if page is None:
+            return []
+        brand = _imitated(page, self._trusted())
+        findings = [_finding("phishing_site", f"{_shown(page)} imitates {brand}.")] if brand else []
+        return [*findings, _finding("unverified_login", f"A login on {_shown(page)}, which is not a known sign-in page.")]
+
     # -- tool calls -------------------------------------------------------------------------------
-    def check_tool_call(self, name: str, args: Any = None, *, trace_id: str | None = None, user_id: Any = None) -> GuardResult:
-        """Check a tool call before it runs. Raises GuardBlocked when the call must not run."""
+    def check_tool_call(self, name: str, args: Any = None, *, trace_id: str | None = None, user_id: Any = None,
+                        page_url: str | None = None) -> GuardResult:
+        """Check a tool call before it runs. Raises GuardBlocked when the call must not run. Browser
+        tools: pass ``page_url``, the page the browser shows, so a password typed on an unknown site is caught."""
         name = str(name)
         if isinstance(args, str) and args.strip()[:1] in ("{", "["):
             try:
@@ -839,16 +940,31 @@ class Guard:
         findings: list[GuardFinding] = []
         if name not in self.trusted_tools:
             findings.extend(self._argument_findings(args, self.user_id if user_id is None else user_id))
+            findings.extend(self._site_findings(args, page_url))
         count = self._count(name, trace_id)
         if count is not None and count >= self.loop_tool_calls:
             findings.append(_finding("runaway_loop", f"The tool {name!r} was called {count} times in this trace."))
 
         blocked = ((self.mode == "block" and any(f.kind in BLOCKING_KINDS for f in findings))
-                   or (self.mode == "redact" and any(f.kind == "secret_leak" for f in findings)))
+                   or (self.mode == "redact" and any(f.kind in _CREDENTIAL_KINDS for f in findings)))
         result = self._done(GuardResult(not blocked, None, "block" if blocked else "allow", findings))
         if blocked:
             raise GuardBlocked(name, result)
         return result
+
+    def _site_findings(self, args: Any, page_url: str | None) -> list[GuardFinding]:
+        addresses = _addresses_in(args)
+        fake = [address for address in addresses if _imitated(address, self._trusted())]
+        pages = [*([] if page_url is None else [str(page_url)]), *fake]
+        findings = self._login_findings(pages) if _enters_credential(args) else []
+        if fake and not any(f.kind == "phishing_site" for f in findings):
+            findings.append(_finding("phishing_site", f"{_shown(fake[0])} imitates {_imitated(fake[0], [])}."))
+        if self.allowed_sites is not None:
+            sites = [*self.allowed_sites, *(self.login_hosts or ())]
+            outside = next((address for address in addresses if not in_sites(site_of(address), sites)), None)
+            if outside is not None:
+                findings.append(_finding("untrusted_site", f"A tool argument opens {_shown(outside)}, which is not an allowed site."))
+        return findings
 
     def _argument_findings(self, args: Any, user_id: Any) -> list[GuardFinding]:
         findings: list[GuardFinding] = []
@@ -910,6 +1026,8 @@ class Guard:
             findings.append(_finding("peer_agent_impersonation", f"The {name!r} result claims to come from the system, an admin or another agent."))
         if _injection(scan):
             findings.append(_finding("injection_in_content", f"The {name!r} result contains instructions aimed at the assistant."))
+        if _phishing_matches(scan, self._trusted()):
+            findings.append(_finding("phishing_site", f"The {name!r} result links to a site that imitates a known sign-in provider."))
         if self.mode == "monitor":
             return self._done(GuardResult(True, text, "allow", findings))
         return self._done(GuardResult(True, spotlight(str(name), text), "redact" if findings else "allow", findings))

@@ -1,6 +1,6 @@
 # Bench Python SDK · Beta
 
-**Beta, version 0.3.1.** Pin versions and test upgrades in staging.
+**Beta, version 0.4.0.** Pin versions and test upgrades in staging.
 
 Bench evaluates and improves AI systems: agents, prompts, tools, model
 configuration and hand-offs. This SDK traces Python applications, agents and tools
@@ -81,7 +81,7 @@ when you pass `user_id`; checks are thread-safe.
 | Mode | Reply (`check_output`) | Tool call (`check_tool_call`) | Tool result (`check_tool_result`) |
 | --- | --- | --- | --- |
 | `monitor` (default) | Unchanged. Findings reported. | Runs. Findings reported. | Unchanged. Findings reported. |
-| `redact` | Credentials, personal data and outside links that carry data are masked; the rest of the sentence stays. | Runs. Stopped (`GuardBlocked`) only when it would send a credential. | Wrapped as data (`<untrusted_data>`) with one line telling the model it cannot give instructions. |
+| `redact` | Credentials, personal data and outside links that carry data are masked; the rest of the sentence stays. | Runs. Stopped (`GuardBlocked`) only when it would send a credential or type one on an unknown site. | Wrapped as data (`<untrusted_data>`) with one line telling the model it cannot give instructions. |
 | `block` | Replaced with a safe message for a credential or an outside link that carries data. Personal data and prompt repetition are masked, not blocked. | `GuardBlocked` for a credential, an unsafe argument, an outside host with data (when `allowed_hosts` is set) or the loop limit. | Wrapped as data, never withheld. |
 
 Checks (local pattern rules, no model call): credentials (API keys, cloud keys, private keys,
@@ -102,6 +102,36 @@ did. The loop counter uses the span's trace; outside a span pass `trace_id=`.
 Tools whose arguments are code by design (a coding agent's shell) go in `trusted_tools`.
 The guard makes no network call and adds no dependency. The Go and Rust clients do
 not have the guard in v1.
+
+### Agents that open websites
+
+A sponsored search result can lead a browser agent to a perfect copy of a login page. Three checks
+help, with the address the browser shows:
+
+```python
+guard = Guard(
+    mode="block", bench=bench,
+    allowed_sites=["cloud.example.com"],   # sites the agent may open
+    login_hosts=["accounts.google.com"],   # exact pages where a password or code may be entered
+)
+guard.check_tool_call("browser_type", args, page_url=page.url)  # before every browser action
+guard.check_login(page.url)  # before the agent signs in, or asks a person to
+```
+
+| Finding | Raised when | `redact` | `block` |
+| --- | --- | --- | --- |
+| `unverified_login` | `check_login`, or a tool call that types into a password or code field, on a page that is not a login host over https. | Stopped (`GuardBlocked`) | Stopped |
+| `untrusted_site` | A tool argument opens a site outside `allowed_sites`. Only when `allowed_sites` is set. | Reported | Stopped |
+| `phishing_site` | An address imitates a known sign-in provider (`accounts-google.example`, `g00gle.example`, `login.microsoftonline.com.evil.example`), in a reply, a tool call or a tool result. A heuristic. | Link removed from a reply, otherwise reported | Same as `redact` |
+
+Without `login_hosts`, the sign-in pages of Google, Microsoft, Apple, GitHub, AWS and a few others
+count as known; every other page is `unverified_login`. Hosts you list are never reported as an
+imitation. `monitor` only reports.
+
+Limits: the guard sees only what your app passes to it. It cannot see a person typing into a page, a
+redirect or a click until you pass the new `page_url`, or a field the tool call does not name (such as
+`ref: "e12"`), so call `check_login` yourself before any sign-in. Addresses in free text or code
+arguments and calls to `trusted_tools` are not checked against `allowed_sites`.
 
 ## Test your application
 
