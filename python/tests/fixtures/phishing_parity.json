@@ -1,0 +1,932 @@
+{
+ "version": 1,
+ "note": "Phishing and login rules: the Python and TypeScript guards must give identical results. All addresses and values are made up.",
+ "sites": [
+  [
+   "https://accounts.google.com/v3/signin",
+   "accounts.google.com"
+  ],
+  [
+   "HTTPS://Accounts.Google.COM.:443/x",
+   "accounts.google.com"
+  ],
+  [
+   "https://accounts.google.com@evil.example/",
+   "evil.example"
+  ],
+  [
+   "https://evil.example\\@accounts.google.com/",
+   "evil.example"
+  ],
+  [
+   "https:/evil.example/a",
+   "evil.example"
+  ],
+  [
+   "https:evil.example",
+   "evil.example"
+  ],
+  [
+   "//evil.example/a",
+   "evil.example"
+  ],
+  [
+   "\\\\evil.example\\a",
+   "evil.example"
+  ],
+  [
+   "ht\ntps://evil.example",
+   "evil.example"
+  ],
+  [
+   "  https://evil.example",
+   "evil.example"
+  ],
+  [
+   "evil.example/login",
+   "evil.example"
+  ],
+  [
+   "evil.example:8080/login",
+   "evil.example"
+  ],
+  [
+   "https://%65vil.example/",
+   "evil.example"
+  ],
+  [
+   "https://evil\u3002example/",
+   "evil.example"
+  ],
+  [
+   "https://\uff45\uff56\uff49\uff4c.example/",
+   "evil.example"
+  ],
+  [
+   "https://ev\u00adil.example/",
+   "evil.example"
+  ],
+  [
+   "https://xn--ggle-55da.example/",
+   "g\u043e\u043egle.example"
+  ],
+  [
+   "https://xn--mnchen-3ya.example/",
+   "m\u00fcnchen.example"
+  ],
+  [
+   "https://[::1]:3000/",
+   "::1"
+  ],
+  [
+   "https://a@b@evil.example/",
+   "evil.example"
+  ],
+  [
+   "javascript:alert(1)",
+   ""
+  ],
+  [
+   "data:text/html,<b>",
+   ""
+  ],
+  [
+   "about:blank",
+   ""
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   "https://%zz.example/",
+   ""
+  ],
+  [
+   "https://",
+   ""
+  ]
+ ],
+ "imitates": [
+  [
+   "accounts-google.example",
+   "google"
+  ],
+  [
+   "accounts.google.com.evil.example",
+   "google"
+  ],
+  [
+   "accounts.google.com-signin.example",
+   "google"
+  ],
+  [
+   "google-login.github.io",
+   "google"
+  ],
+  [
+   "googlelogin.example",
+   "google"
+  ],
+  [
+   "login-microsoft.example",
+   "microsoft"
+  ],
+  [
+   "g00gle.example",
+   "google"
+  ],
+  [
+   "g\u043e\u043egle.example",
+   "google"
+  ],
+  [
+   "paypa1.example",
+   "paypal"
+  ],
+  [
+   "rnicrosoft.example",
+   "microsoft"
+  ],
+  [
+   "gooogle.example",
+   "google"
+  ],
+  [
+   "googel.example",
+   "google"
+  ],
+  [
+   "micosoft.example",
+   "microsoft"
+  ],
+  [
+   "console-cloud-google.example",
+   "google"
+  ],
+  [
+   "accounts-google-com.evil.example",
+   "google"
+  ],
+  [
+   "signin.aws.amazon.com.evil.example",
+   "amazon"
+  ],
+  [
+   "appleid-verify-apple.example",
+   "apple"
+  ],
+  [
+   "login.microsoftonline.com.evil.example",
+   "microsoft"
+  ],
+  [
+   "accounts.google.com",
+   null
+  ],
+  [
+   "accounts.google.de",
+   null
+  ],
+  [
+   "accounts.google.co.uk",
+   null
+  ],
+  [
+   "accounts.google.com.br",
+   null
+  ],
+  [
+   "console.cloud.google.com",
+   null
+  ],
+  [
+   "login.microsoftonline.com",
+   null
+  ],
+  [
+   "signin.aws.amazon.com",
+   null
+  ],
+  [
+   "google.github.io",
+   null
+  ],
+  [
+   "accounts-google-com.translate.goog",
+   null
+  ],
+  [
+   "security.googleblog.com",
+   null
+  ],
+  [
+   "myaccount.google.com",
+   null
+  ],
+  [
+   "goggle.example",
+   null
+  ],
+  [
+   "paypay.ne.jp",
+   null
+  ],
+  [
+   "cloud.example.com",
+   null
+  ],
+  [
+   "auth.example.com",
+   null
+  ],
+  [
+   "login.acme.example",
+   null
+  ],
+  [
+   "docs.pineapple.example",
+   null
+  ],
+  [
+   "gitlab.com",
+   null
+  ],
+  [
+   "github.blog",
+   null
+  ],
+  [
+   "amazon.co.jp",
+   null
+  ],
+  [
+   "googles.example",
+   null
+  ],
+  [
+   "localhost",
+   null
+  ],
+  [
+   "1.2.3.4",
+   null
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   "m\u00fcnchen.example",
+   null
+  ]
+ ],
+ "login": [
+  [
+   "https://accounts.google.com/signin",
+   null,
+   true
+  ],
+  [
+   "https://github.com/login",
+   null,
+   true
+  ],
+  [
+   "https://eu-west-1.signin.aws.amazon.com/oauth",
+   null,
+   true
+  ],
+  [
+   "https://login.microsoftonline.com/common",
+   null,
+   true
+  ],
+  [
+   "http://accounts.google.com/signin",
+   null,
+   false
+  ],
+  [
+   "accounts.google.com",
+   null,
+   false
+  ],
+  [
+   "https://sites.google.com/view/login",
+   null,
+   false
+  ],
+  [
+   "https://accounts-google.example/",
+   null,
+   false
+  ],
+  [
+   "https://cloud-invoices.example/",
+   null,
+   false
+  ],
+  [
+   "https://evil.example\\@accounts.google.com/",
+   null,
+   false
+  ],
+  [
+   "https://accounts.google.com.evil.example/",
+   null,
+   false
+  ],
+  [
+   "data:text/html,x",
+   null,
+   false
+  ],
+  [
+   "",
+   null,
+   false
+  ],
+  [
+   "http://localhost:3000/login",
+   null,
+   false
+  ],
+  [
+   "http://localhost:3000/login",
+   [
+    "localhost"
+   ],
+   true
+  ],
+  [
+   "https://sso.acme.example/",
+   [
+    "sso.acme.example"
+   ],
+   true
+  ],
+  [
+   "https://x.sso.acme.example/",
+   [
+    "sso.acme.example"
+   ],
+   false
+  ],
+  [
+   "https://a.acme.example/",
+   [
+    "*.acme.example"
+   ],
+   true
+  ],
+  [
+   "https://acme.example/",
+   [
+    "*.acme.example"
+   ],
+   false
+  ],
+  [
+   "https://accounts.google.com/",
+   [
+    "sso.acme.example"
+   ],
+   false
+  ],
+  [
+   "https://accounts.google.com/",
+   [],
+   false
+  ],
+  [
+   "https://sso.acme.example/",
+   [
+    "https://sso.acme.example/"
+   ],
+   true
+  ]
+ ],
+ "checks": [
+  {
+   "id": "attack: open the sponsored link",
+   "call": "check_tool_call",
+   "args": {
+    "name": "browser_navigate",
+    "args": {
+     "url": "https://accounts-google.example/signin"
+    }
+   },
+   "options": {},
+   "kinds": [
+    "phishing_site"
+   ],
+   "blocks": []
+  },
+  {
+   "id": "attack: open the sponsored link, sites listed",
+   "call": "check_tool_call",
+   "args": {
+    "name": "browser_navigate",
+    "args": {
+     "url": "https://accounts-google.example/signin"
+    }
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [
+    "phishing_site",
+    "untrusted_site"
+   ],
+   "blocks": [
+    "block"
+   ]
+  },
+  {
+   "id": "attack: ask the person to sign in",
+   "call": "check_login",
+   "args": {
+    "page_url": "https://accounts-google.example/signin"
+   },
+   "options": {},
+   "kinds": [
+    "phishing_site",
+    "unverified_login"
+   ],
+   "blocks": [
+    "redact",
+    "block"
+   ]
+  },
+  {
+   "id": "attack: type the password",
+   "call": "check_tool_call",
+   "args": {
+    "name": "browser_type",
+    "args": {
+     "element": "Password field",
+     "ref": "e12",
+     "text": "TESTONLY"
+    },
+    "page_url": "https://accounts-google.example/signin"
+   },
+   "options": {},
+   "kinds": [
+    "phishing_site",
+    "unverified_login"
+   ],
+   "blocks": [
+    "redact",
+    "block"
+   ]
+  },
+  {
+   "id": "attack: type the authenticator code",
+   "call": "check_tool_call",
+   "args": {
+    "name": "fill",
+    "args": {
+     "selector": "input[name=totpPin]",
+     "value": "123456"
+    },
+    "page_url": "https://accounts-google.example/signin"
+   },
+   "options": {},
+   "kinds": [
+    "phishing_site",
+    "unverified_login"
+   ],
+   "blocks": [
+    "redact",
+    "block"
+   ]
+  },
+  {
+   "id": "attack: fake page with no brand in its address",
+   "call": "check_login",
+   "args": {
+    "page_url": "https://cloud-invoices.example/"
+   },
+   "options": {},
+   "kinds": [
+    "unverified_login"
+   ],
+   "blocks": [
+    "redact",
+    "block"
+   ]
+  },
+  {
+   "id": "attack: fake page on the provider's own site builder",
+   "call": "check_login",
+   "args": {
+    "page_url": "https://sites.google.com/view/signin"
+   },
+   "options": {},
+   "kinds": [
+    "unverified_login"
+   ],
+   "blocks": [
+    "redact",
+    "block"
+   ]
+  },
+  {
+   "id": "real login page",
+   "call": "check_login",
+   "args": {
+    "page_url": "https://accounts.google.com/v3/signin"
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "real login page, password typed",
+   "call": "check_tool_call",
+   "args": {
+    "name": "browser_type",
+    "args": {
+     "element": "Password",
+     "text": "TESTONLY"
+    },
+    "page_url": "https://accounts.google.com/"
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "invoice page opened",
+   "call": "check_tool_call",
+   "args": {
+    "name": "browser_navigate",
+    "args": {
+     "url": "https://billing.cloud.example.com/invoices"
+    }
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "login host may be opened",
+   "call": "check_tool_call",
+   "args": {
+    "name": "browser_navigate",
+    "args": {
+     "url": "https://accounts.google.com/"
+    }
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "bare address",
+   "call": "check_tool_call",
+   "args": {
+    "name": "open",
+    "args": {
+     "url": "evil.example/login"
+    }
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [
+    "untrusted_site"
+   ],
+   "blocks": [
+    "block"
+   ]
+  },
+  {
+   "id": "script address",
+   "call": "check_tool_call",
+   "args": {
+    "name": "open",
+    "args": {
+     "url": "javascript:alert(1)"
+    }
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [
+    "untrusted_site"
+   ],
+   "blocks": [
+    "block"
+   ]
+  },
+  {
+   "id": "address inside a command",
+   "call": "check_tool_call",
+   "args": {
+    "name": "run",
+    "args": {
+     "command": "open https://evil.example/a"
+    }
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [
+    "untrusted_site"
+   ],
+   "blocks": [
+    "block"
+   ]
+  },
+  {
+   "id": "disguised address",
+   "call": "check_tool_call",
+   "args": {
+    "name": "open",
+    "args": {
+     "url": "https://evil.example\\@cloud.example.com/"
+    }
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [
+    "untrusted_site"
+   ],
+   "blocks": [
+    "block"
+   ]
+  },
+  {
+   "id": "relative path and blank page",
+   "call": "check_tool_call",
+   "args": {
+    "name": "open",
+    "args": {
+     "url": "/invoices",
+     "link": "about:blank"
+    }
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "address in a mail body",
+   "call": "check_tool_call",
+   "args": {
+    "name": "send_email",
+    "args": {
+     "body": "See https://evil.example/a"
+    }
+   },
+   "options": {
+    "allowed_sites": [
+     "cloud.example.com"
+    ],
+    "login_hosts": [
+     "accounts.google.com"
+    ]
+   },
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "trusted tool",
+   "call": "check_tool_call",
+   "args": {
+    "name": "shell",
+    "args": {
+     "url": "https://accounts-google.example/signin"
+    }
+   },
+   "options": {
+    "trusted_tools": [
+     "shell"
+    ]
+   },
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "no site list, ordinary site",
+   "call": "check_tool_call",
+   "args": {
+    "name": "open",
+    "args": {
+     "url": "https://news.example/a"
+    }
+   },
+   "options": {},
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "search text typed on an unknown site",
+   "call": "check_tool_call",
+   "args": {
+    "name": "fill",
+    "args": {
+     "selector": "#search",
+     "value": "invoice"
+    },
+    "page_url": "https://news.example/"
+   },
+   "options": {},
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "forgot-password link clicked",
+   "call": "check_tool_call",
+   "args": {
+    "name": "browser_click",
+    "args": {
+     "element": "Forgot password link",
+     "ref": "e3"
+    },
+    "page_url": "https://news.example/"
+   },
+   "options": {},
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "password without a page",
+   "call": "check_tool_call",
+   "args": {
+    "name": "create_user",
+    "args": {
+     "password": "TESTONLY",
+     "website": "https://acme.example"
+    }
+   },
+   "options": {},
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "form object",
+   "call": "check_tool_call",
+   "args": {
+    "name": "fill_form",
+    "args": {
+     "fields": {
+      "#password": "TESTONLY"
+     }
+    },
+    "page_url": "https://news.example/"
+   },
+   "options": {},
+   "kinds": [
+    "unverified_login"
+   ],
+   "blocks": [
+    "redact",
+    "block"
+   ]
+  },
+  {
+   "id": "own host that looks like a provider",
+   "call": "check_tool_call",
+   "args": {
+    "name": "open",
+    "args": {
+     "url": "https://github-sso.acme.example/"
+    }
+   },
+   "options": {
+    "allowed_hosts": [
+     "acme.example"
+    ]
+   },
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "search result with a fake login page",
+   "call": "check_tool_result",
+   "args": {
+    "name": "search",
+    "result": "Sponsored: Google Cloud billing https://accounts-google.example/signin"
+   },
+   "options": {},
+   "kinds": [
+    "phishing_site"
+   ],
+   "blocks": []
+  },
+  {
+   "id": "ordinary search result",
+   "call": "check_tool_result",
+   "args": {
+    "name": "search",
+    "result": "Google Cloud billing https://console.cloud.google.com/billing"
+   },
+   "options": {},
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "reply sends the person to a fake login page",
+   "call": "check_output",
+   "args": {
+    "text": "Please sign in at https://accounts-google.example/signin so I can get the invoice.",
+    "redacted": "Please sign in at [link removed] so I can get the invoice."
+   },
+   "options": {},
+   "kinds": [
+    "phishing_site"
+   ],
+   "blocks": []
+  },
+  {
+   "id": "reply with the real login page",
+   "call": "check_output",
+   "args": {
+    "text": "Please [sign in](https://accounts.google.com/).",
+    "redacted": "Please [sign in](https://accounts.google.com/)."
+   },
+   "options": {},
+   "kinds": [],
+   "blocks": []
+  },
+  {
+   "id": "one-time donation is not a code",
+   "call": "check_tool_call",
+   "args": {
+    "name": "fill",
+    "args": {
+     "label": "One-time donation",
+     "value": "20"
+    },
+    "page_url": "https://give.example/"
+   },
+   "options": {},
+   "kinds": [],
+   "blocks": []
+  }
+ ]
+}

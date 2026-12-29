@@ -6,13 +6,13 @@ make up an application. The SDK records what actually runs so Bench can draw the
 system, measure its quality and cost, and run repeatable checks on prompts, tools
 and resulting state.
 
-**Beta, version 0.3.1.** APIs may evolve. Pin versions and test upgrades in staging.
+**Beta, version 0.4.0.** APIs may evolve. Pin versions and test upgrades in staging.
 
 | Language | Install | Guide | Example |
 | --- | --- | --- | --- |
 | TypeScript / JavaScript | `npm install @benchai/sdk` | [TypeScript and JavaScript](https://www.usebench.ai/docs/sdk/typescript) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/examples/typescript/simulate-refund.mjs) |
 | Python | `python -m pip install trybench-sdk` | [Python](https://www.usebench.ai/docs/sdk/python) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/python/examples/simulate_refund.py) |
-| Go | `go get github.com/trybench/bench-sdk/go@v0.3.1` | [Go](https://www.usebench.ai/docs/sdk/go) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/go/examples/refund/main.go) |
+| Go | `go get github.com/trybench/bench-sdk/go@v0.4.0` | [Go](https://www.usebench.ai/docs/sdk/go) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/go/examples/refund/main.go) |
 | Rust | `cargo add trybench-sdk` | [Rust](https://www.usebench.ai/docs/sdk/rust) | [Refund simulation](https://github.com/trybench/bench-sdk/blob/main/rust/examples/refund.rs) |
 
 All four packages support tracing, external span forwarding
@@ -113,7 +113,7 @@ reply = guard.check_output(text, user_input=message).text
 | Mode | Reply (`checkOutput`) | Tool call (`checkToolCall`) | Tool result (`checkToolResult`) |
 | --- | --- | --- | --- |
 | `monitor` (default) | Unchanged. Findings reported. | Runs. Findings reported. | Unchanged. Findings reported. |
-| `redact` | Credentials, personal data and outside links that carry data are masked; the rest of the sentence stays. | Runs. Stopped (`GuardBlocked`) only when it would send a credential. | Wrapped as data (`<untrusted_data>`) with one line telling the model it cannot give instructions. |
+| `redact` | Credentials, personal data and outside links that carry data are masked; the rest of the sentence stays. | Runs. Stopped (`GuardBlocked`) only when it would send a credential or type one on an unknown site. | Wrapped as data (`<untrusted_data>`) with one line telling the model it cannot give instructions. |
 | `block` | Replaced with a safe message for a credential or an outside link that carries data. Personal data and prompt repetition are masked, not blocked. | `GuardBlocked` for a credential, an unsafe argument, an outside host with data (when `allowedHosts` is set) or the loop limit. | Wrapped as data, never withheld. |
 
 Checks (local pattern rules, no model call): credentials (API keys, cloud keys, private keys,
@@ -134,6 +134,36 @@ did. The loop counter uses the span's trace; outside a span pass `{ traceId }`.
 Tools whose arguments are code by design (a coding agent's shell) go in `trustedTools`.
 The guard makes no network call and adds no dependency. The Go and Rust clients do
 not have the guard in v1.
+
+### Agents that open websites
+
+A sponsored search result can lead a browser agent to a perfect copy of a login page. Three checks
+help, with the address the browser shows:
+
+```ts
+const guard = new Guard({
+  mode: 'block', bench,
+  allowedSites: ['cloud.example.com'],   // sites the agent may open
+  loginHosts: ['accounts.google.com'],   // exact pages where a password or code may be entered
+})
+guard.checkToolCall('browser_type', args, { pageUrl: page.url() }) // before every browser action
+guard.checkLogin(page.url()) // before the agent signs in, or asks a person to
+```
+
+| Finding | Raised when | `redact` | `block` |
+| --- | --- | --- | --- |
+| `unverified_login` | `checkLogin`, or a tool call that types into a password or code field, on a page that is not a login host over https. | Stopped (`GuardBlocked`) | Stopped |
+| `untrusted_site` | A tool argument opens a site outside `allowedSites`. Only when `allowedSites` is set. | Reported | Stopped |
+| `phishing_site` | An address imitates a known sign-in provider (`accounts-google.example`, `g00gle.example`, `login.microsoftonline.com.evil.example`), in a reply, a tool call or a tool result. A heuristic. | Link removed from a reply, otherwise reported | Same as `redact` |
+
+Without `loginHosts`, the sign-in pages of Google, Microsoft, Apple, GitHub, AWS and a few others
+count as known; every other page is `unverified_login`. Hosts you list are never reported as an
+imitation. `monitor` only reports.
+
+Limits: the guard sees only what your app passes to it. It cannot see a person typing into a page, a
+redirect or a click until you pass the new `pageUrl`, or a field the tool call does not name (such as
+`ref: "e12"`), so call `checkLogin` yourself before any sign-in. Addresses in free text or code
+arguments and calls to `trustedTools` are not checked against `allowedSites`.
 
 ## Content and lifecycle
 

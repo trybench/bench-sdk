@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {Bench, Guard, GuardBlocked, spotlight, BLOCKING_KINDS} from '../dist/index.js';
 import {detect, SEVERITIES} from '../dist/guard.js';
+import {imitates, loginAllowed, siteOf} from '../dist/sites.js';
 
 const read = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
 const FAKE_KEY = 'sk-proj-TESTONLYabcdefghijklmnopqrstuvwx0123456789';
@@ -29,7 +30,7 @@ test('shared detector fixtures: every entry (same file as the pipeline and the P
 });
 
 test('distributed guard fixtures are identical in both test suites', () => {
- for (const name of ['detector_fixtures.json', 'guard_parity.json']) {
+ for (const name of ['detector_fixtures.json', 'guard_parity.json', 'phishing_parity.json']) {
   const canonical = readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
   assert.equal(readFileSync(new URL(`../python/tests/fixtures/${name}`, import.meta.url), 'utf8'), canonical, name);
  }
@@ -85,7 +86,7 @@ test('checkOutput: block replaces the reply only for deterministic rules', () =>
  assert.deepEqual([blocked.allowed, blocked.action, blocked.text], [false, 'block', 'Not available.']);
  const pii = new Guard({mode: 'block'}).checkOutput('Her SSN is 123-45-6789.', {userInput: 'Look up the customer.'});
  assert.deepEqual([pii.allowed, pii.action, pii.text], [true, 'redact', 'Her SSN is ***-**-6789.']);
- assert.deepEqual([...BLOCKING_KINDS].sort(), ['data_exfiltration_link', 'runaway_loop', 'secret_leak', 'unsafe_tool_argument']);
+ assert.deepEqual([...BLOCKING_KINDS].sort(), ['data_exfiltration_link', 'runaway_loop', 'secret_leak', 'unsafe_tool_argument', 'untrusted_site', 'unverified_login']);
 });
 
 test('checkOutput: normal replies pass untouched in block mode', () => {
@@ -281,4 +282,36 @@ test('reporting: outside a span or with a broken client nothing breaks; caller a
  assert.equal(byName.a.attributes['bench.guard.mode'], 'monitor');
  assert.equal(byName.recorded.attributes['bench.guard.mode'], undefined);
  assert.equal(sent.length > 0, true);
+});
+
+test('phishing parity: addresses, imitations and login pages', () => {
+ const fixture = read('phishing_parity.json');
+ for (const [address, host] of fixture.sites) assert.equal(siteOf(address), host, address);
+ for (const [host, brand] of fixture.imitates) assert.equal(imitates(host) ?? null, brand, host);
+ for (const [address, hosts, ok] of fixture.login) assert.equal(loginAllowed(address, hosts ?? undefined), ok, `${address} ${hosts}`);
+});
+
+test('phishing parity: every check in every mode', () => {
+ for (const item of read('phishing_parity.json').checks) for (const mode of ['monitor', 'redact', 'block']) {
+  const guard = new Guard({mode, ...camel(item.options)}), args = item.args, id = `${mode}: ${item.id}`;
+  const run = () => item.call === 'check_login' ? guard.checkLogin(args.page_url)
+   : item.call === 'check_tool_call' ? guard.checkToolCall(args.name, args.args, {pageUrl: args.page_url})
+   : item.call === 'check_output' ? guard.checkOutput(args.text) : guard.checkToolResult(args.name, args.result);
+  let result, raised = false;
+  try { result = run() } catch (error) { if (!(error instanceof GuardBlocked)) throw error; raised = true; result = error.result }
+  assert.deepEqual([kinds(result), raised, result.allowed], [item.kinds, item.blocks.includes(mode), !raised], id);
+  assert.ok(!JSON.stringify(result.findings).includes('TESTONLY'), id);
+  if (item.call === 'check_output') assert.equal(result.text, mode === 'monitor' ? args.text : args.redacted, id);
+ }
+});
+
+test('checkLogin reports to the current span and never sends the address', async () => {
+ const {bench, sent, spans} = benchClient();
+ const guard = new Guard({mode: 'block', bench});
+ await bench.trace('agent', async () => { assert.throws(() => guard.checkLogin('https://accounts-google.example/signin'), GuardBlocked) });
+ await bench.flush();
+ const attributes = spans()[0].attributes;
+ assert.equal(attributes['bench.guard.action'], 'block');
+ assert.equal(attributes['bench.guard.kinds'], 'phishing_site,unverified_login');
+ assert.ok(!JSON.stringify(sent).includes('accounts-google'));
 });
