@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (beta)
+
+- Runtime guard (Python and TypeScript): protection for agents that open websites. `check_login` / `checkLogin` stops a sign-in on a page that is not a known login page (`login_hosts` / `loginHosts`, or the sign-in pages of well-known providers). `check_tool_call` / `checkToolCall` takes the page the browser shows (`page_url` / `pageUrl`) and stops a password or one-time code typed anywhere else. `allowed_sites` / `allowedSites` limits which sites tool calls may open.
+- New finding kinds: `unverified_login` (stopped in `redact` and `block` mode), `untrusted_site` (stopped in `block` mode) and `phishing_site`, a heuristic for addresses that imitate a sign-in provider.
+- Upgrade note: without any new option, links to such an imitation are now reported in replies, tool calls and tool results, and removed from replies in `redact` and `block` mode. A password sent together with such an address is stopped in both modes. List a host in `allowed_hosts` / `allowedHosts` if it is yours.
+- Go and Rust: version only, no change.
+
 ## 0.3.1 (beta)
 
 - Runtime guard (Python and TypeScript): an image address that packs `name=value` pairs into one encoded parameter (`?d=order%3D1001%26name%3DSam`) is now reported as `data_exfiltration_link`, and removed in `redact` and `block` mode. Bench's production scan already caught it. Ordinary resized images and badges are not affected.
